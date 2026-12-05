@@ -181,11 +181,13 @@ mkdir -p ~/.cache/mutation-tmp
 TMPDIR=~/.cache/mutation-tmp CARGO_BUILD_JOBS=2 cargo mutants -j 2
 ```
 
-- **Scope:** all of `src/` except `src/main.rs` (module wiring; no test reaches `main`)
-  and one equivalent mutant in `base64` (see below). The test-only modules
-  (`dbus_tests.rs`, `test_support.rs`) are `#[cfg(test)]` and never mutated.
-- **Baseline:** 89.9% on 2026-12-05 (304 mutants: 204 caught, 0 timed out, 23 missed,
-  77 unviable and left out; about 8 minutes locally with `-j 2`). Score = (caught +
+- **Scope:** all of `src/` except the body of `main` in `src/main.rs` (its wiring: the
+  cooling and telemetry tasks, the system-bus connector, `openaction::run`; no test
+  reaches it) and one equivalent mutant in `base64` (see below). The rest of `main.rs`,
+  such as `log_filters`, is mutated. The test-only modules (`dbus_tests.rs`,
+  `test_support.rs`) are `#[cfg(test)]` and never mutated.
+- **Baseline:** 89.9% on 2026-12-05 (305 mutants: 204 caught, 0 timed out, 23 missed,
+  78 unviable and left out; about 9 minutes locally with `-j 2`). Score = (caught +
   timeout) / (caught + timeout + missed).
 - **Threshold:** 84 (baseline floor minus 5), the `threshold` input in
   `.github/workflows/mutation.yml`: the full run fails below it. Raise it as the score
