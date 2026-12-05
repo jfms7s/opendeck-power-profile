@@ -2,3 +2,4 @@
 /dist
 .quality/
 .worktrees/
+mutants.out*/
