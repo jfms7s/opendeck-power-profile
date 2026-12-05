@@ -14,7 +14,7 @@ jobs:
       contents: write
       id-token: write
       attestations: write
-    uses: jfms7s/opendeck-plugin-ci/.github/workflows/release.yml@b9bf0819298f7b391f25e7dec1a959f8390e7ae0 # v0.1.1
+    uses: jfms7s/opendeck-plugin-ci/.github/workflows/release.yml@9aa5fd5abaf6ef2b97a7bded11decd3026d57e21 # main after v0.1.1 (adds mutation.yml + config check)
     with:
       apt-packages: "dbus-daemon"
       audit: "cargo-deny"
