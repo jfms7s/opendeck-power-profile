@@ -1,0 +1,12 @@
+# cargo-mutants settings (CI: opendeck-plugin-ci's reusable mutation.yml; README "Mutation testing").
+# A mutant gets 3x the unmutated test time before it counts as timed out.
+timeout_multiplier = 3.0
+exclude_re = [
+    # Only main's own body is left out: its wiring (the cooling and telemetry
+    # tasks, the system-bus connector, openaction::run) is untested. The rest
+    # of main.rs (log_filters, which has a test) stays in scope.
+    '^src/main\.rs:.*: replace main -> ',
+    # Equivalent mutant: base64's fold ORs each byte into its own 8 bits of `n`
+    # (shifts 16, 8, 0 on a zeroed u32), so `|` and `^` give the same value.
+    'replace \| with \^ in base64',
+]

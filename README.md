@@ -168,6 +168,43 @@ cp -r dist/com.jfms7s.powerprofile.sdPlugin ~/.config/opendeck/plugins/
 to require every architecture in the manifest's `CodePaths` and also write
 `dist/<bin>.streamDeckPlugin` and `dist/SHA256SUMS`.
 
+## Mutation testing
+
+[cargo-mutants](https://mutants.rs/) 27.1.0 checks that the tests fail when the code
+changes. The settings are in `.cargo/mutants.toml`. Like `cargo test`, it needs
+`dbus-daemon`; every mutant's tests use their own private bus, never the system bus or
+the active profile.
+
+```bash
+cargo install --locked cargo-mutants@27.1.0
+mkdir -p ~/.cache/mutation-tmp
+TMPDIR=~/.cache/mutation-tmp CARGO_BUILD_JOBS=2 cargo mutants -j 2
+```
+
+- **Scope:** all of `src/` except the body of `main` in `src/main.rs` (its wiring: the
+  cooling and telemetry tasks, the system-bus connector, `openaction::run`; no test
+  reaches it) and one equivalent mutant in `base64` (see below). The rest of `main.rs`,
+  such as `log_filters`, is mutated. The test-only modules (`dbus_tests.rs`,
+  `test_support.rs`) are `#[cfg(test)]` and never mutated.
+- **Baseline:** 89.9% on 2026-12-05 (305 mutants: 204 caught, 0 timed out, 23 missed,
+  78 unviable and left out; about 9 minutes locally with `-j 2`). Score = (caught +
+  timeout) / (caught + timeout + missed).
+- **Threshold:** 84 (baseline floor minus 5), the `threshold` input in
+  `.github/workflows/mutation.yml`: the full run fails below it. Raise it as the score
+  improves; don't lower it to get a red run through.
+- **Report:** `mutants.out/` (`missed.txt` lists the survivors, `outcomes.json` the counts,
+  `log/` one log per mutant).
+- **CI:** `.github/workflows/mutation.yml` calls `opendeck-plugin-ci`'s reusable
+  `mutation.yml`. Every Monday at 04:37 UTC (and on demand with
+  `gh workflow run mutation.yml`) it runs every mutant and checks the threshold. On pull
+  requests touching `src/`, `Cargo.toml`, `Cargo.lock` or `.cargo/mutants.toml` it
+  mutates only the changed lines and only reports; it never blocks a merge and is not a
+  required check. Both upload `mutants.out/` as the `mutation-report` artifact (14 days).
+- **Equivalent mutants:** when a surviving mutant can't change behaviour, add an
+  `exclude_re` entry matching its name (as `cargo mutants --list` prints it) to
+  `.cargo/mutants.toml`, with a comment giving the reason, as for `|` → `^` in `base64`.
+  Don't skip a mutant just because no test catches it; add the test.
+
 ## Releasing
 
 1. Bump the version in `Cargo.toml` and `assets/manifest.json` together (a unit test fails
