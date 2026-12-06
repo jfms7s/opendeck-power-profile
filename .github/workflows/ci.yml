@@ -18,7 +18,7 @@ jobs:
     permissions:
       contents: read
       packages: read # the report-only eng-metrics-lab job
-    uses: jfms7s/opendeck-plugin-ci/.github/workflows/ci.yml@9aa5fd5abaf6ef2b97a7bded11decd3026d57e21 # main after v0.1.1 (adds mutation.yml + config check)
+    uses: jfms7s/opendeck-plugin-ci/.github/workflows/ci.yml@23bbcf8f5867f8c5e104d4444dc5c04a287a9704 # main after v0.1.1 (mutation.yml, SHA-pinned eng-metrics-lab)
     with:
       # The jobs the ruleset requires: fails if an input above switches one off (skipped counts as green).
       required-jobs: "test bundle"
