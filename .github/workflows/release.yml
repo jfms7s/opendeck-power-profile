@@ -14,8 +14,9 @@ jobs:
       contents: write
       id-token: write
       attestations: write
-    uses: jfms7s/opendeck-plugin-ci/.github/workflows/release.yml@23bbcf8f5867f8c5e104d4444dc5c04a287a9704 # main after v0.1.1 (mutation.yml, SHA-pinned eng-metrics-lab)
+    uses: jfms7s/opendeck-plugin-ci/.github/workflows/release.yml@63750bba562e6e2f817dbe9652ed4272dcfff562 # main after v0.1.1 (release runs CI's checks)
     with:
+      # The same values as ci.yml (scripts/check-drift.sh compares them).
       apt-packages: "dbus-daemon"
       audit: "cargo-deny"
       macos: false
