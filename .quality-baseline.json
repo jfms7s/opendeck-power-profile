@@ -1,12 +1,12 @@
 {
   "schema": 1,
-  "recorded_at": "2026-12-07T13:32:56Z",
-  "commit": "49022187ff66fb3b4090a952275df49d57fe5a38",
-  "duplication_percent": 2.98,
+  "recorded_at": "2026-12-10T11:31:58Z",
+  "commit": "81ea07dfeb46c4beb62528c692f25e9bd22467a3",
+  "duplication_percent": 0.16,
   "dead_code_total": 0,
   "complexity_threshold": 10,
-  "functions_over_threshold": 2,
+  "functions_over_threshold": 0,
   "cognitive_threshold": 15,
   "cognitive_over_threshold": 0,
-  "coverage_lines_percent": 84.49
+  "coverage_lines_percent": 87.25
 }
