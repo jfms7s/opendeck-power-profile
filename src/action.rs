@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use crate::decision::{Available, Conditions, ProfileState, Request, Snapshot, is_long_press};
+use crate::decision::{Available, Conditions, ProfileState, Request, Snapshot, request_on_release};
 use crate::format::{feedback_for, status_feedback, tile_image_for, title_for};
 use crate::hub::{ProfileHub, Renderer, RequestError};
 use crate::instances::Instances;
@@ -197,12 +197,11 @@ impl Action for PowerProfileAction {
         instance: &Instance,
         _settings: &Self::Settings,
     ) -> OpenActionResult<()> {
-        let pressed_at = self.key_downs().remove(&instance.instance_id);
-        let request = match pressed_at {
-            Some(at) if is_long_press(at.elapsed()) => Request::Reset,
-            _ => Request::Cycle,
-        };
-        self.request(instance, request).await
+        let held = self
+            .key_downs()
+            .remove(&instance.instance_id)
+            .map(|at| at.elapsed());
+        self.request(instance, request_on_release(held)).await
     }
 
     async fn dial_rotate(

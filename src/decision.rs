@@ -89,12 +89,6 @@ impl Available {
     }
 }
 
-impl Default for Available {
-    fn default() -> Self {
-        Available::ALL
-    }
-}
-
 /// What the plugin currently knows about the active profile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProfileState {
@@ -176,9 +170,13 @@ pub enum Request {
 /// the sibling plugins' hold gestures.
 pub const LONG_PRESS: std::time::Duration = std::time::Duration::from_millis(500);
 
-/// Whether a key held for `held` was a long press.
-pub fn is_long_press(held: std::time::Duration) -> bool {
-    held >= LONG_PRESS
+/// What a key release asks for, given how long the key was held (`None`: no
+/// key-down was seen): a long press resets to Balanced, anything else cycles.
+pub fn request_on_release(held: Option<std::time::Duration>) -> Request {
+    match held {
+        Some(held) if held >= LONG_PRESS => Request::Reset,
+        _ => Request::Cycle,
+    }
 }
 
 /// The profile to ask the provider for when `request` arrives in `state`, or
@@ -442,10 +440,17 @@ mod tests {
 
     #[test]
     fn a_release_at_the_threshold_is_a_long_press() {
-        assert!(!is_long_press(
-            LONG_PRESS - std::time::Duration::from_millis(1)
-        ));
-        assert!(is_long_press(LONG_PRESS));
-        assert!(is_long_press(std::time::Duration::from_secs(3)));
+        for (held, request) in [
+            (None, Request::Cycle),
+            (Some(std::time::Duration::ZERO), Request::Cycle),
+            (
+                Some(LONG_PRESS - std::time::Duration::from_millis(1)),
+                Request::Cycle,
+            ),
+            (Some(LONG_PRESS), Request::Reset),
+            (Some(std::time::Duration::from_secs(3)), Request::Reset),
+        ] {
+            assert_eq!(request_on_release(held), request, "{held:?}");
+        }
     }
 }

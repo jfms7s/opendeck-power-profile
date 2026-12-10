@@ -523,16 +523,46 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn nothing_listening_is_unreachable() {
+    /// A client for a local port nothing listens on.
+    fn unreachable_client() -> OpenLinkHub {
         let addr = {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             listener.local_addr().unwrap().to_string()
         };
-        let client = OpenLinkHub::new(addr, Duration::from_secs(1));
+        OpenLinkHub::new(addr, Duration::from_secs(1))
+    }
+
+    #[tokio::test]
+    async fn nothing_listening_is_unreachable() {
         assert!(matches!(
-            client.devices().await,
+            unreachable_client().devices().await,
             Err(CoolingError::Unreachable { .. })
         ));
+    }
+
+    /// A sync that can't read the devices writes nothing and remembers why.
+    #[tokio::test]
+    async fn an_unreachable_hub_fails_the_sync() {
+        let failures = FailureLog::default();
+        sync_once(&unreachable_client(), Performance, &failures).await;
+        assert_eq!(*failures.0.lock().unwrap(), Some("unreachable"));
+    }
+
+    #[test]
+    fn each_failure_kind_is_its_own() {
+        let kinds = [
+            CoolingError::Unreachable {
+                addr: "a".into(),
+                source: std::io::ErrorKind::ConnectionRefused.into(),
+            },
+            CoolingError::Timeout(Duration::from_secs(1)),
+            CoolingError::BadResponse("x".into()),
+            CoolingError::Refused {
+                channel: "D/0".into(),
+                message: "no".into(),
+            },
+        ]
+        .map(|error| error.kind());
+        assert_eq!(kinds, ["unreachable", "timeout", "bad response", "refused"]);
     }
 }

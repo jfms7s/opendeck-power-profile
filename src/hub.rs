@@ -417,43 +417,68 @@ impl ProfileHub {
         }
 
         loop {
-            tokio::select! {
-                owner = owner_changes.next() => match owner {
-                    // Another process took the name over: whatever we knew is stale.
-                    Some(true) => {
-                        if let Err(e) = self.resync(client).await {
-                            return SessionEnd::Lost(e.to_string());
-                        }
-                    }
-                    Some(false) => return SessionEnd::Lost("its bus name lost its owner".into()),
-                    None => return SessionEnd::Lost("the name-owner stream ended".into()),
-                },
-                update = profile_changes.next() => match update {
-                    Some(ProfileUpdate::Changed(name)) => {
-                        self.confirm(state_for_profile(&name)).await;
-                    }
-                    Some(ProfileUpdate::Invalidated) => {
-                        if let Err(e) = self.resync(client).await {
-                            return SessionEnd::Lost(e.to_string());
-                        }
-                    }
-                    Some(ProfileUpdate::Holds(holds)) => {
-                        let degraded = lock(&self.inner.view).conditions.degraded.clone();
-                        self.confirm_conditions(Conditions { holds, degraded }).await;
-                    }
-                    Some(ProfileUpdate::Degraded(degraded)) => {
-                        let holds = lock(&self.inner.view).conditions.holds.clone();
-                        self.confirm_conditions(Conditions { holds, degraded }).await;
-                    }
-                    Some(ProfileUpdate::ConditionsInvalidated) => {
-                        self.confirm_conditions(client.conditions().await).await;
-                    }
-                    None => {
-                        return SessionEnd::Lost("the PropertiesChanged stream ended".into());
-                    }
-                },
+            let handled = tokio::select! {
+                owner = owner_changes.next() => self.on_owner_change(client, owner).await,
+                update = profile_changes.next() => self.on_profile_update(client, update).await,
+            };
+            if let Err(end) = handled {
+                return end;
             }
         }
+    }
+
+    /// Handles one name-owner change (`None`: the stream ended); an `Err`
+    /// ends the session.
+    async fn on_owner_change(
+        &self,
+        client: &PowerProfilesClient,
+        owner: Option<bool>,
+    ) -> Result<(), SessionEnd> {
+        match owner {
+            // Another process took the name over: whatever we knew is stale.
+            Some(true) => self.resync_or_lose(client).await,
+            Some(false) => Err(SessionEnd::Lost("its bus name lost its owner".into())),
+            None => Err(SessionEnd::Lost("the name-owner stream ended".into())),
+        }
+    }
+
+    /// Handles one property change (`None`: the stream ended); an `Err`
+    /// ends the session.
+    async fn on_profile_update(
+        &self,
+        client: &PowerProfilesClient,
+        update: Option<ProfileUpdate>,
+    ) -> Result<(), SessionEnd> {
+        let Some(update) = update else {
+            return Err(SessionEnd::Lost(
+                "the PropertiesChanged stream ended".into(),
+            ));
+        };
+        match update {
+            ProfileUpdate::Changed(name) => self.confirm(state_for_profile(&name)).await,
+            ProfileUpdate::Invalidated => return self.resync_or_lose(client).await,
+            ProfileUpdate::Holds(holds) => {
+                let degraded = lock(&self.inner.view).conditions.degraded.clone();
+                self.confirm_conditions(Conditions { holds, degraded })
+                    .await;
+            }
+            ProfileUpdate::Degraded(degraded) => {
+                let holds = lock(&self.inner.view).conditions.holds.clone();
+                self.confirm_conditions(Conditions { holds, degraded })
+                    .await;
+            }
+            ProfileUpdate::ConditionsInvalidated => {
+                self.confirm_conditions(client.conditions().await).await;
+            }
+        }
+        Ok(())
+    }
+
+    /// Re-reads the provider mid-session, where a failed read is a loss.
+    async fn resync_or_lose(&self, client: &PowerProfilesClient) -> Result<(), SessionEnd> {
+        self.resync(client)
+            .await
+            .map_err(|e| SessionEnd::Lost(e.to_string()))
     }
 }
 
