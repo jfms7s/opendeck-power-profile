@@ -362,4 +362,51 @@ mod tests {
         assert!(tick(&instances, &telemetry, || panic!("sensor driver bug")).await);
         assert_eq!(telemetry.latest(), None);
     }
+
+    /// Tells a channel each time the status line would be redrawn.
+    struct ChannelSink(tokio::sync::mpsc::UnboundedSender<()>);
+
+    #[async_trait]
+    impl TelemetrySink for ChannelSink {
+        async fn telemetry_changed(&self) {
+            self.0.send(()).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn poll_redraws_only_when_the_reading_changes() {
+        let instances = Arc::new(Instances::default());
+        instances.track("dial");
+        let telemetry = Arc::new(Telemetry::default());
+        let (sender, mut redraws) = tokio::sync::mpsc::unbounded_channel();
+        let reads = Arc::new(AtomicUsize::new(0));
+        let read = {
+            let reads = reads.clone();
+            // 40 °C for the first three reads, then 41 °C for good.
+            move || {
+                let n = reads.fetch_add(1, Ordering::SeqCst);
+                Some(if n < 3 { "40 °C" } else { "41 °C" }.to_string())
+            }
+        };
+        let poller = tokio::spawn(poll(
+            instances,
+            telemetry.clone(),
+            Arc::new(ChannelSink(sender)),
+            read,
+            Duration::from_millis(5),
+        ));
+
+        let within = Duration::from_secs(3);
+        tokio::time::timeout(within, redraws.recv()).await.unwrap();
+        tokio::time::timeout(within, redraws.recv()).await.unwrap();
+        assert_eq!(telemetry.latest().as_deref(), Some("41 °C"));
+        while reads.load(Ordering::SeqCst) < 6 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(
+            redraws.try_recv().is_err(),
+            "redrawn for an unchanged reading"
+        );
+        poller.abort();
+    }
 }

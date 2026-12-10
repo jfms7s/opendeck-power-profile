@@ -36,6 +36,51 @@ impl Drop for Running {
     }
 }
 
+impl Running {
+    /// Waits for the strip to show `profile`.
+    async fn shows(&mut self, profile: Profile) {
+        self.rendered.expect(known(profile), WITHIN).await;
+    }
+
+    /// Waits for the strip to show the provider as unavailable.
+    async fn shows_unavailable(&mut self) {
+        self.rendered
+            .expect(ProfileState::Unavailable, WITHIN)
+            .await;
+    }
+}
+
+/// A private bus, a fake provider on `profile` and a hub with one dial,
+/// once the dial shows `profile`. Bind all three in this order, so the hub
+/// drops first and the bus last.
+async fn connected(profile: Profile) -> (PrivateBus, FakeProvider, Running) {
+    let bus = PrivateBus::start();
+    let provider = FakeProvider::start(&bus, profile.dbus_name()).await;
+    let mut running = start_hub(&bus, &["dial"]);
+    running.shows(profile).await;
+    (bus, provider, running)
+}
+
+/// Like [`connected`] on Balanced, but GameMode holds Balanced from before
+/// the hub connected, and the dial shows the hold.
+async fn held_by_gamemode() -> (PrivateBus, FakeProvider, Running) {
+    let bus = PrivateBus::start();
+    let provider = FakeProvider::start(&bus, "balanced").await;
+    provider.preset_holds(&[("gamemode", "balanced")]);
+    let mut running = start_hub(&bus, &["dial"]);
+    running
+        .rendered
+        .expect_status("Held by gamemode", WITHIN)
+        .await;
+    (bus, provider, running)
+}
+
+/// Steps up once and checks the provider's error comes back.
+async fn assert_a_step_fails(hub: &ProfileHub) {
+    let result = hub.request(Request::Step(1)).await;
+    assert!(matches!(result, Err(RequestError::Dbus(_))), "{result:?}");
+}
+
 fn start_hub(bus: &PrivateBus, instances: &[&str]) -> Running {
     start_hub_with(bus.connector(), instances)
 }
@@ -104,13 +149,7 @@ fn the_private_bus_lives_in_an_owner_only_dir_removed_on_drop() {
 
 #[tokio::test]
 async fn renders_the_providers_profile_on_connect() {
-    let bus = PrivateBus::start();
-    let _provider = FakeProvider::start(&bus, "balanced").await;
-    let mut running = start_hub(&bus, &["dial"]);
-    running
-        .rendered
-        .expect(known(Profile::Balanced), WITHIN)
-        .await;
+    let (_bus, _provider, _running) = connected(Profile::Balanced).await;
 }
 
 #[tokio::test]
@@ -123,13 +162,7 @@ async fn unrecognised_profile_names_render_as_unknown() {
 
 #[tokio::test]
 async fn renders_external_changes() {
-    let bus = PrivateBus::start();
-    let provider = FakeProvider::start(&bus, "balanced").await;
-    let mut running = start_hub(&bus, &["dial"]);
-    running
-        .rendered
-        .expect(known(Profile::Balanced), WITHIN)
-        .await;
+    let (_bus, provider, mut running) = connected(Profile::Balanced).await;
 
     provider.change_externally("performance").await;
     running
@@ -144,19 +177,10 @@ async fn renders_external_changes() {
 /// `resyncs_on_name_takeover_without_loss`.
 #[tokio::test]
 async fn renders_unavailable_when_the_provider_goes_away() {
-    let bus = PrivateBus::start();
-    let provider = FakeProvider::start(&bus, "balanced").await;
-    let mut running = start_hub(&bus, &["dial"]);
-    running
-        .rendered
-        .expect(known(Profile::Balanced), WITHIN)
-        .await;
+    let (_bus, provider, mut running) = connected(Profile::Balanced).await;
 
     provider.stop().await;
-    running
-        .rendered
-        .expect(ProfileState::Unavailable, WITHIN)
-        .await;
+    running.shows_unavailable().await;
 }
 
 /// Another process taking the bus name over (without the name ever being
@@ -168,76 +192,43 @@ async fn resyncs_on_name_takeover_without_loss() {
     let bus = PrivateBus::start();
     let _first = FakeProvider::start(&bus, "power-saver").await;
     let mut running = start_hub(&bus, &["dial"]);
-    running
-        .rendered
-        .expect(known(Profile::PowerSaver), WITHIN)
-        .await;
+    running.shows(Profile::PowerSaver).await;
 
     let _second = FakeProvider::start(&bus, "performance").await;
-    running
-        .rendered
-        .expect(known(Profile::Performance), WITHIN)
-        .await;
+    running.shows(Profile::Performance).await;
 }
 
 /// A provider that only invalidates `ActiveProfile` (no value) must make the
 /// hub read it.
 #[tokio::test]
 async fn re_reads_when_the_provider_invalidates_the_profile() {
-    let bus = PrivateBus::start();
-    let provider = FakeProvider::start(&bus, "balanced").await;
-    let mut running = start_hub(&bus, &["dial"]);
-    running
-        .rendered
-        .expect(known(Profile::Balanced), WITHIN)
-        .await;
+    let (_bus, provider, mut running) = connected(Profile::Balanced).await;
 
     provider.change_by_invalidation("performance").await;
-    running
-        .rendered
-        .expect(known(Profile::Performance), WITHIN)
-        .await;
+    running.shows(Profile::Performance).await;
 }
 
 /// An `ActiveProfile` announced as a non-string is treated as an
 /// invalidation: the hub reads the real value.
 #[tokio::test]
 async fn re_reads_when_the_provider_announces_a_non_string_profile() {
-    let bus = PrivateBus::start();
-    let provider = FakeProvider::start(&bus, "balanced").await;
-    let mut running = start_hub(&bus, &["dial"]);
-    running
-        .rendered
-        .expect(known(Profile::Balanced), WITHIN)
-        .await;
+    let (_bus, provider, mut running) = connected(Profile::Balanced).await;
 
     provider
         .change_with_a_malformed_announcement("power-saver")
         .await;
-    running
-        .rendered
-        .expect(known(Profile::PowerSaver), WITHIN)
-        .await;
+    running.shows(Profile::PowerSaver).await;
 }
 
 /// A provider restart (package update, `systemctl restart`) with a different
 /// profile must not leave the dial showing - and stepping from - the old one.
 #[tokio::test]
 async fn resyncs_when_the_provider_restarts_with_a_different_profile() {
-    let bus = PrivateBus::start();
-    let provider = FakeProvider::start(&bus, "power-saver").await;
-    let mut running = start_hub(&bus, &["dial"]);
-    running
-        .rendered
-        .expect(known(Profile::PowerSaver), WITHIN)
-        .await;
+    let (bus, provider, mut running) = connected(Profile::PowerSaver).await;
 
     provider.stop().await;
     let restarted = FakeProvider::start(&bus, "performance").await;
-    running
-        .rendered
-        .expect(known(Profile::Performance), WITHIN)
-        .await;
+    running.shows(Profile::Performance).await;
 
     // Clockwise from Performance is clamped: nothing may be requested.
     // Stepping from the stale Power Saver would *lower* it to Balanced.
@@ -283,16 +274,10 @@ async fn reconnects_at_once_after_losing_the_provider() {
             pending_ttl: PENDING_TTL,
         },
     );
-    running
-        .rendered
-        .expect(known(Profile::Balanced), WITHIN)
-        .await;
+    running.shows(Profile::Balanced).await;
 
     provider.stop().await;
-    running
-        .rendered
-        .expect(ProfileState::Unavailable, WITHIN)
-        .await;
+    running.shows_unavailable().await;
     let _restarted = FakeProvider::start(&bus, "performance").await;
     gate.add_permits(1);
     running
@@ -329,13 +314,7 @@ async fn recovers_within_a_retry_interval_when_the_provider_starts_late() {
 /// two profiles, not collapse into one.
 #[tokio::test]
 async fn quick_consecutive_detents_each_take_a_step() {
-    let bus = PrivateBus::start();
-    let provider = FakeProvider::start(&bus, "power-saver").await;
-    let mut running = start_hub(&bus, &["dial"]);
-    running
-        .rendered
-        .expect(known(Profile::PowerSaver), WITHIN)
-        .await;
+    let (_bus, provider, mut running) = connected(Profile::PowerSaver).await;
 
     provider.delay_signals_by(Duration::from_millis(500));
     running.hub.request(Request::Step(1)).await.unwrap();
@@ -354,10 +333,7 @@ async fn quick_presses_cycle_from_the_pending_profile() {
     let bus = PrivateBus::start();
     let provider = FakeProvider::start(&bus, "performance").await;
     let mut running = start_hub(&bus, &["key"]);
-    running
-        .rendered
-        .expect(known(Profile::Performance), WITHIN)
-        .await;
+    running.shows(Profile::Performance).await;
 
     provider.delay_signals_by(Duration::from_millis(500));
     running.hub.request(Request::Cycle).await.unwrap();
@@ -374,13 +350,7 @@ async fn quick_presses_cycle_from_the_pending_profile() {
 /// (Performance - 1 = Balanced), not one below the confirmed profile.
 #[tokio::test]
 async fn a_quick_reversal_steps_from_the_last_request() {
-    let bus = PrivateBus::start();
-    let provider = FakeProvider::start(&bus, "power-saver").await;
-    let mut running = start_hub(&bus, &["dial"]);
-    running
-        .rendered
-        .expect(known(Profile::PowerSaver), WITHIN)
-        .await;
+    let (_bus, provider, mut running) = connected(Profile::PowerSaver).await;
 
     provider.delay_signals_by(Duration::from_millis(300));
     let start = tokio::time::Instant::now();
@@ -388,22 +358,13 @@ async fn a_quick_reversal_steps_from_the_last_request() {
     tokio::time::sleep_until(start + Duration::from_millis(200)).await;
     running.hub.request(Request::Step(1)).await.unwrap();
     // Balanced (announced at ~300 ms) is confirmed; Performance (~500 ms) is not.
-    running
-        .rendered
-        .expect(known(Profile::Balanced), WITHIN)
-        .await;
+    running.shows(Profile::Balanced).await;
     tokio::time::sleep_until(start + Duration::from_millis(350)).await;
     running.hub.request(Request::Step(-1)).await.unwrap();
     assert_eq!(provider.profile(), "balanced");
 
-    running
-        .rendered
-        .expect(known(Profile::Performance), WITHIN)
-        .await;
-    running
-        .rendered
-        .expect(known(Profile::Balanced), WITHIN)
-        .await;
+    running.shows(Profile::Performance).await;
+    running.shows(Profile::Balanced).await;
     running
         .rendered
         .expect_quiet(Duration::from_millis(500))
@@ -427,19 +388,10 @@ async fn requests_without_a_provider_are_refused() {
 /// (and alerts) rather than quietly doing nothing.
 #[tokio::test]
 async fn requests_after_losing_the_provider_are_refused() {
-    let bus = PrivateBus::start();
-    let provider = FakeProvider::start(&bus, "balanced").await;
-    let mut running = start_hub(&bus, &["dial"]);
-    running
-        .rendered
-        .expect(known(Profile::Balanced), WITHIN)
-        .await;
+    let (_bus, provider, mut running) = connected(Profile::Balanced).await;
 
     provider.stop().await;
-    running
-        .rendered
-        .expect(ProfileState::Unavailable, WITHIN)
-        .await;
+    running.shows_unavailable().await;
     for request in [Request::Step(1), Request::Reset] {
         assert!(matches!(
             running.hub.request(request).await,
@@ -450,19 +402,10 @@ async fn requests_after_losing_the_provider_are_refused() {
 
 #[tokio::test]
 async fn a_rejected_set_is_reported_and_changes_nothing() {
-    let bus = PrivateBus::start();
-    let provider = FakeProvider::start(&bus, "balanced").await;
-    let mut running = start_hub(&bus, &["dial"]);
-    running
-        .rendered
-        .expect(known(Profile::Balanced), WITHIN)
-        .await;
+    let (_bus, provider, mut running) = connected(Profile::Balanced).await;
 
     provider.reject_sets();
-    assert!(matches!(
-        running.hub.request(Request::Step(1)).await,
-        Err(RequestError::Dbus(_))
-    ));
+    assert_a_step_fails(&running.hub).await;
     assert_eq!(provider.profile(), "balanced");
     running
         .rendered
@@ -474,19 +417,10 @@ async fn a_rejected_set_is_reported_and_changes_nothing() {
 /// from the confirmed profile, not from the profile that was never set.
 #[tokio::test]
 async fn a_failed_set_clears_the_pending_profile() {
-    let bus = PrivateBus::start();
-    let provider = FakeProvider::start(&bus, "balanced").await;
-    let mut running = start_hub(&bus, &["dial"]);
-    running
-        .rendered
-        .expect(known(Profile::Balanced), WITHIN)
-        .await;
+    let (_bus, provider, running) = connected(Profile::Balanced).await;
 
     provider.reject_sets();
-    assert!(matches!(
-        running.hub.request(Request::Step(1)).await,
-        Err(RequestError::Dbus(_))
-    ));
+    assert_a_step_fails(&running.hub).await;
     provider.accept_sets();
     running.hub.request(Request::Step(-1)).await.unwrap();
     // Stepping down from the failed Performance would land on Balanced.
@@ -497,22 +431,13 @@ async fn a_failed_set_clears_the_pending_profile() {
 /// stepping base: the next rotation steps from what the provider now says.
 #[tokio::test]
 async fn an_external_change_after_a_request_resets_the_base() {
-    let bus = PrivateBus::start();
-    let provider = FakeProvider::start(&bus, "power-saver").await;
-    let mut running = start_hub(&bus, &["dial"]);
-    running
-        .rendered
-        .expect(known(Profile::PowerSaver), WITHIN)
-        .await;
+    let (_bus, provider, mut running) = connected(Profile::PowerSaver).await;
 
     // Keep the request for Balanced unconfirmed while the external change lands.
     provider.delay_signals_by(WITHIN);
     running.hub.request(Request::Step(1)).await.unwrap();
     provider.change_externally("performance").await;
-    running
-        .rendered
-        .expect(known(Profile::Performance), WITHIN)
-        .await;
+    running.shows(Profile::Performance).await;
 
     running.hub.request(Request::Step(-1)).await.unwrap();
     // Stepping down from the stale in-flight Balanced would land on Power Saver.
@@ -548,10 +473,21 @@ async fn a_profiles_list_without_any_known_profile_offers_all_three() {
     let bus = PrivateBus::start();
     let provider = FakeProvider::start_with_profiles(&bus, "balanced", &["eco"]).await;
     let mut running = start_hub(&bus, &["dial"]);
-    running
-        .rendered
-        .expect(known(Profile::Balanced), WITHIN)
-        .await;
+    running.shows(Profile::Balanced).await;
+
+    running.hub.request(Request::Step(1)).await.unwrap();
+    assert_eq!(provider.profile(), "performance");
+}
+
+/// An unreadable `Profiles` (an older provider) offers all three, as before
+/// the plugin read the list.
+#[tokio::test]
+async fn an_unreadable_profiles_list_offers_all_three() {
+    let bus = PrivateBus::start();
+    let provider = FakeProvider::start(&bus, "balanced").await;
+    provider.fail_profiles_reads();
+    let mut running = start_hub(&bus, &["dial"]);
+    running.shows(Profile::Balanced).await;
 
     running.hub.request(Request::Step(1)).await.unwrap();
     assert_eq!(provider.profile(), "performance");
@@ -559,13 +495,7 @@ async fn a_profiles_list_without_any_known_profile_offers_all_three() {
 
 #[tokio::test]
 async fn pressing_resets_to_balanced() {
-    let bus = PrivateBus::start();
-    let provider = FakeProvider::start(&bus, "performance").await;
-    let mut running = start_hub(&bus, &["dial"]);
-    running
-        .rendered
-        .expect(known(Profile::Performance), WITHIN)
-        .await;
+    let (_bus, provider, mut running) = connected(Profile::Performance).await;
 
     running.hub.request(Request::Reset).await.unwrap();
     assert_eq!(provider.profile(), "balanced");
@@ -579,13 +509,7 @@ async fn pressing_resets_to_balanced() {
 /// noticing that the provider went away.
 #[tokio::test]
 async fn a_hung_set_does_not_delay_noticing_the_provider_is_gone() {
-    let bus = PrivateBus::start();
-    let provider = FakeProvider::start(&bus, "balanced").await;
-    let mut running = start_hub(&bus, &["dial"]);
-    running
-        .rendered
-        .expect(known(Profile::Balanced), WITHIN)
-        .await;
+    let (_bus, provider, mut running) = connected(Profile::Balanced).await;
 
     provider.delay_sets_by(Duration::from_secs(10));
     let hub = running.hub.clone();
@@ -610,10 +534,7 @@ async fn a_set_that_outlasts_the_method_timeout_fails() {
         bus.connector_with_timeout(Duration::from_millis(300)),
         &["dial"],
     );
-    running
-        .rendered
-        .expect(known(Profile::Balanced), WITHIN)
-        .await;
+    running.shows(Profile::Balanced).await;
 
     let stall = Duration::from_secs(2);
     provider.delay_sets_by(stall);
@@ -634,16 +555,10 @@ async fn a_set_that_outlasts_the_method_timeout_fails() {
     // watch loop renders that, and the next detent steps from it.
     provider.delay_sets_by(Duration::ZERO);
     tokio::time::sleep_until(stalled_at + stall).await;
-    running
-        .rendered
-        .expect(known(Profile::Performance), WITHIN)
-        .await;
+    running.shows(Profile::Performance).await;
     running.hub.request(Request::Step(-1)).await.unwrap();
     assert_eq!(provider.profile(), "balanced");
-    running
-        .rendered
-        .expect(known(Profile::Balanced), WITHIN)
-        .await;
+    running.shows(Profile::Balanced).await;
 }
 
 #[tokio::test]
@@ -661,13 +576,7 @@ async fn renders_only_to_tracked_instances() {
 
 #[tokio::test]
 async fn an_unchanged_profile_is_not_re_rendered() {
-    let bus = PrivateBus::start();
-    let provider = FakeProvider::start(&bus, "balanced").await;
-    let mut running = start_hub(&bus, &["dial"]);
-    running
-        .rendered
-        .expect(known(Profile::Balanced), WITHIN)
-        .await;
+    let (_bus, provider, mut running) = connected(Profile::Balanced).await;
 
     provider.change_externally("balanced").await;
     running
@@ -678,15 +587,23 @@ async fn an_unchanged_profile_is_not_re_rendered() {
 
 #[tokio::test]
 async fn renders_the_holder_while_a_hold_is_active() {
-    let bus = PrivateBus::start();
-    let provider = FakeProvider::start(&bus, "balanced").await;
-    let mut running = start_hub(&bus, &["dial"]);
-    running
-        .rendered
-        .expect(known(Profile::Balanced), WITHIN)
-        .await;
+    let (_bus, provider, mut running) = connected(Profile::Balanced).await;
 
     provider.set_holds(&[("gamemode", "balanced")]).await;
+    running
+        .rendered
+        .expect_status("Held by gamemode", WITHIN)
+        .await;
+}
+
+/// Holds announced only as invalidated are read again.
+#[tokio::test]
+async fn re_reads_the_holds_when_the_provider_invalidates_them() {
+    let (_bus, provider, mut running) = connected(Profile::Balanced).await;
+
+    provider
+        .change_holds_by_invalidation(&[("gamemode", "balanced")])
+        .await;
     running
         .rendered
         .expect_status("Held by gamemode", WITHIN)
@@ -710,14 +627,7 @@ async fn renders_a_hold_that_existed_before_connecting() {
 
 #[tokio::test]
 async fn clears_the_holder_when_the_hold_is_released() {
-    let bus = PrivateBus::start();
-    let provider = FakeProvider::start(&bus, "balanced").await;
-    provider.preset_holds(&[("gamemode", "balanced")]);
-    let mut running = start_hub(&bus, &["dial"]);
-    running
-        .rendered
-        .expect_status("Held by gamemode", WITHIN)
-        .await;
+    let (_bus, provider, mut running) = held_by_gamemode().await;
 
     provider.set_holds(&[]).await;
     let (_, snapshot) = running.rendered.next(WITHIN).await;
@@ -727,14 +637,7 @@ async fn clears_the_holder_when_the_hold_is_released() {
 
 #[tokio::test]
 async fn a_step_during_a_hold_still_requests_the_next_profile() {
-    let bus = PrivateBus::start();
-    let provider = FakeProvider::start(&bus, "balanced").await;
-    provider.preset_holds(&[("gamemode", "balanced")]);
-    let mut running = start_hub(&bus, &["dial"]);
-    running
-        .rendered
-        .expect_status("Held by gamemode", WITHIN)
-        .await;
+    let (_bus, provider, mut running) = held_by_gamemode().await;
 
     running.hub.request(Request::Step(1)).await.unwrap();
     assert_eq!(provider.profile(), "performance");
@@ -750,13 +653,7 @@ async fn a_step_during_a_hold_still_requests_the_next_profile() {
 
 #[tokio::test]
 async fn renders_the_degraded_reason_without_a_hold() {
-    let bus = PrivateBus::start();
-    let provider = FakeProvider::start(&bus, "performance").await;
-    let mut running = start_hub(&bus, &["dial"]);
-    running
-        .rendered
-        .expect(known(Profile::Performance), WITHIN)
-        .await;
+    let (_bus, provider, mut running) = connected(Profile::Performance).await;
 
     provider.set_degraded("high-operating-temperature").await;
     running
@@ -784,14 +681,7 @@ async fn failing_condition_reads_never_break_the_profile_display() {
 
 #[tokio::test]
 async fn losing_the_provider_clears_its_holds() {
-    let bus = PrivateBus::start();
-    let provider = FakeProvider::start(&bus, "balanced").await;
-    provider.preset_holds(&[("gamemode", "balanced")]);
-    let mut running = start_hub(&bus, &["dial"]);
-    running
-        .rendered
-        .expect_status("Held by gamemode", WITHIN)
-        .await;
+    let (_bus, provider, mut running) = held_by_gamemode().await;
 
     provider.stop().await;
     let (_, snapshot) = running.rendered.next(WITHIN).await;
@@ -815,30 +705,18 @@ async fn cooling_follows_changes_but_not_connects_or_reconnects() {
     let server = FakeOpenLinkHub::start(OPENLINKHUB_FIXTURE).await;
     let provider = FakeProvider::start(&bus, "balanced").await;
     let mut running = start_hub_observed(bus.connector(), &["dial"], cooling(&server));
-    running
-        .rendered
-        .expect(known(Profile::Balanced), WITHIN)
-        .await;
+    running.shows(Profile::Balanced).await;
 
     provider.change_externally("performance").await;
-    running
-        .rendered
-        .expect(known(Profile::Performance), WITHIN)
-        .await;
+    running.shows(Profile::Performance).await;
     let posts = server.wait_for_posts(1, WITHIN).await;
     assert!(posts[0].contains("\"Performance\""), "{posts:?}");
 
     // The provider restarts on another profile: Unavailable, then the seed.
     provider.stop().await;
-    running
-        .rendered
-        .expect(ProfileState::Unavailable, WITHIN)
-        .await;
+    running.shows_unavailable().await;
     let _provider = FakeProvider::start(&bus, "power-saver").await;
-    running
-        .rendered
-        .expect(known(Profile::PowerSaver), WITHIN)
-        .await;
+    running.shows(Profile::PowerSaver).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(server.posts().len(), 1, "{:?}", server.posts());
 }
@@ -853,10 +731,7 @@ async fn a_hung_openlinkhub_never_delays_rendering() {
     ))];
     let provider = FakeProvider::start(&bus, "balanced").await;
     let mut running = start_hub_observed(bus.connector(), &["dial"], observers);
-    running
-        .rendered
-        .expect(known(Profile::Balanced), WITHIN)
-        .await;
+    running.shows(Profile::Balanced).await;
 
     for (profile, state) in [
         ("performance", known(Profile::Performance)),
@@ -899,19 +774,10 @@ async fn a_watcher_panic_renders_unavailable_and_recovers() {
         rendered,
         task,
     };
-    running
-        .rendered
-        .expect(known(Profile::Balanced), WITHIN)
-        .await;
+    running.shows(Profile::Balanced).await;
 
     provider.change_externally("performance").await;
-    running
-        .rendered
-        .expect(ProfileState::Unavailable, WITHIN)
-        .await;
-    running
-        .rendered
-        .expect(known(Profile::Performance), WITHIN)
-        .await;
+    running.shows_unavailable().await;
+    running.shows(Profile::Performance).await;
     assert!(matches!(running.hub.request(Request::Reset).await, Ok(())));
 }

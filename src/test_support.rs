@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::fs::{OpenOptions, Permissions};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -48,6 +48,36 @@ pub fn init_test_logging() {
     }
 }
 
+/// Writes a session-bus config listening in `dir` and returns its path.
+fn write_bus_config(dir: &Path) -> PathBuf {
+    let config = dir.join("bus.conf");
+    // `create_new`: an existing file or symlink here is an error, never
+    // followed.
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&config)
+        .unwrap();
+    let text = BUS_CONFIG.replace("{dir}", &dir.display().to_string());
+    file.write_all(text.as_bytes()).unwrap();
+    config
+}
+
+/// A session bus anyone on it may own names on and eavesdrop; `{dir}` is
+/// where it listens.
+const BUS_CONFIG: &str = r#"<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <type>session</type>
+  <listen>unix:dir={dir}</listen>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/>
+    <allow eavesdrop="true"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+"#;
+
 /// A throwaway message bus, killed on drop.
 pub struct PrivateBus {
     child: Child,
@@ -69,32 +99,7 @@ impl PrivateBus {
             .permissions(Permissions::from_mode(0o700))
             .tempdir()
             .unwrap();
-        let config = dir.path().join("bus.conf");
-        // `create_new`: an existing file or symlink here is an error, never
-        // followed.
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&config)
-            .unwrap();
-        write!(
-            file,
-            r#"<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
- "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
-<busconfig>
-  <type>session</type>
-  <listen>unix:dir={}</listen>
-  <policy context="default">
-    <allow send_destination="*" eavesdrop="true"/>
-    <allow eavesdrop="true"/>
-    <allow own="*"/>
-  </policy>
-</busconfig>
-"#,
-            dir.path().display()
-        )
-        .unwrap();
-        drop(file);
+        let config = write_bus_config(dir.path());
         let mut child = Command::new("dbus-daemon")
             .arg(format!("--config-file={}", config.display()))
             .args(["--nofork", "--print-address=1"])
@@ -203,6 +208,8 @@ struct FakeState {
     /// Make reads of `ActiveProfileHolds` and `PerformanceDegraded` fail, as
     /// on a provider that doesn't implement them.
     fail_condition_reads: AtomicBool,
+    /// Make reads of `Profiles` fail.
+    fail_profiles_reads: AtomicBool,
     /// Delay between accepting a Set and announcing it via PropertiesChanged.
     signal_delay: Mutex<Duration>,
     /// Delay before a Set call returns.
@@ -328,8 +335,12 @@ impl FakePowerProfiles {
     }
 
     #[zbus(property(emits_changed_signal = "false"))]
-    fn profiles(&self) -> Vec<HashMap<String, OwnedVariant>> {
-        self.0
+    fn profiles(&self) -> zbus::fdo::Result<Vec<HashMap<String, OwnedVariant>>> {
+        if self.0.fail_profiles_reads.load(Ordering::SeqCst) {
+            return Err(zbus::fdo::Error::UnknownProperty("Profiles".into()));
+        }
+        Ok(self
+            .0
             .profiles
             .lock()
             .unwrap()
@@ -346,7 +357,7 @@ impl FakePowerProfiles {
                     ),
                 ])
             })
-            .collect()
+            .collect())
     }
 }
 
@@ -411,10 +422,7 @@ impl FakeProvider {
     /// Simulates applications taking or releasing holds (`HoldProfile` /
     /// `ReleaseProfile`): replaces the holds and announces them.
     pub async fn set_holds(&self, holds: &[(&str, &str)]) {
-        *self.state.holds.lock().unwrap() = holds
-            .iter()
-            .map(|(app, profile)| (app.to_string(), profile.to_string()))
-            .collect();
+        self.preset_holds(holds);
         announce_holds(&self.state).await;
     }
 
@@ -435,6 +443,18 @@ impl FakeProvider {
             .iter()
             .map(|(app, profile)| (app.to_string(), profile.to_string()))
             .collect();
+    }
+
+    /// Replaces the holds but only invalidates `ActiveProfileHolds`, so a
+    /// client has to read them.
+    pub async fn change_holds_by_invalidation(&self, holds: &[(&str, &str)]) {
+        self.preset_holds(holds);
+        emit_properties_changed(&self.state, HashMap::new(), &["ActiveProfileHolds"]).await;
+    }
+
+    /// Makes `Profiles` reads fail.
+    pub fn fail_profiles_reads(&self) {
+        self.state.fail_profiles_reads.store(true, Ordering::SeqCst);
     }
 
     /// Makes the holds and degraded reads fail, like a provider without them.
