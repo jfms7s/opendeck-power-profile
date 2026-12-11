@@ -19,7 +19,7 @@ jobs:
   mutation:
     permissions:
       contents: read
-    uses: jfms7s/opendeck-plugin-ci/.github/workflows/mutation.yml@63750bba562e6e2f817dbe9652ed4272dcfff562 # main after v0.1.1 (release runs CI's checks)
+    uses: jfms7s/opendeck-plugin-ci/.github/workflows/mutation.yml@511d6da75d4eda5b8d32dfb84908fb955aee6292 # main after #14 (blocking quality gate)
     with:
       # max(0, floor(baseline score) - 5): baseline 89.9 on 2026-12-05 (README "Mutation testing").
       threshold: 84
