@@ -10,6 +10,7 @@ use crate::telemetry::{Telemetry, TelemetrySink};
 use async_trait::async_trait;
 use openaction::{Action, Instance, OpenActionResult};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 /// The dial has nothing to configure per instance. Still a struct rather
 /// than `()`: OpenDeck sends `"settings": {}` with every event, and a map
@@ -17,8 +18,67 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct PowerProfileSettings {}
 
-fn is_key(instance: &Instance) -> bool {
-    instance.controller == "Keypad"
+/// The OpenDeck calls the plugin makes on one instance: an
+/// `openaction::Instance` in production, a recording fake in the tests.
+#[async_trait]
+pub trait Tile: Send + Sync {
+    fn id(&self) -> &str;
+    /// "Keypad" or "Encoder".
+    fn controller(&self) -> &str;
+    async fn set_image(&self, image: String) -> OpenActionResult<()>;
+    async fn set_title(&self, title: &str) -> OpenActionResult<()>;
+    async fn set_feedback(&self, feedback: &Value) -> OpenActionResult<()>;
+    async fn show_alert(&self) -> OpenActionResult<()>;
+}
+
+#[async_trait]
+impl Tile for Instance {
+    fn id(&self) -> &str {
+        &self.instance_id
+    }
+
+    fn controller(&self) -> &str {
+        &self.controller
+    }
+
+    async fn set_image(&self, image: String) -> OpenActionResult<()> {
+        Instance::set_image(self, Some(image), None).await
+    }
+
+    async fn set_title(&self, title: &str) -> OpenActionResult<()> {
+        Instance::set_title(self, Some(title), None).await
+    }
+
+    async fn set_feedback(&self, feedback: &Value) -> OpenActionResult<()> {
+        Instance::set_feedback(self, feedback).await
+    }
+
+    async fn show_alert(&self) -> OpenActionResult<()> {
+        Instance::show_alert(self).await
+    }
+}
+
+/// Looks up the instances the renderer draws to: OpenDeck's own registry in
+/// production, a fixed set of fakes in the tests.
+#[async_trait]
+pub trait Screen: Send + Sync {
+    /// The instance with this ID; `None` once it has disappeared.
+    async fn find(&self, instance_id: String) -> Option<Arc<dyn Tile>>;
+}
+
+/// The instances OpenDeck has announced.
+struct OpenDeck;
+
+#[async_trait]
+impl Screen for OpenDeck {
+    async fn find(&self, instance_id: String) -> Option<Arc<dyn Tile>> {
+        let instance: Arc<dyn Tile> = openaction::get_instance(instance_id).await?;
+        Some(instance)
+    }
+}
+
+fn is_key(tile: &dyn Tile) -> bool {
+    tile.controller() == "Keypad"
 }
 
 /// Draws `snapshot` on one instance. The only place a whole instance is
@@ -27,25 +87,22 @@ fn is_key(instance: &Instance) -> bool {
 /// `telemetry`, on its status line); a key gets the profile's glyph as its
 /// image and the profile's name as its title.
 async fn draw(
-    instance: &Instance,
+    tile: &dyn Tile,
     snapshot: &Snapshot,
     telemetry: Option<&str>,
 ) -> OpenActionResult<()> {
-    if is_key(instance) {
-        instance
-            .set_image(Some(tile_image_for(snapshot)), None)
-            .await?;
-        instance.set_title(Some(title_for(snapshot)), None).await
+    if is_key(tile) {
+        tile.set_image(tile_image_for(snapshot)).await?;
+        tile.set_title(title_for(snapshot)).await
     } else {
-        instance
-            .set_feedback(&feedback_for(snapshot, telemetry))
-            .await
+        tile.set_feedback(&feedback_for(snapshot, telemetry)).await
     }
 }
 
 /// Renders hub state changes, and new temperature readings, onto every
 /// tracked OpenDeck instance.
 pub struct OpenDeckRenderer {
+    screen: Box<dyn Screen>,
     instances: Arc<Instances>,
     telemetry: Arc<Telemetry>,
     /// The snapshot last rendered. Held across the draws so a temperature
@@ -57,7 +114,16 @@ pub struct OpenDeckRenderer {
 
 impl OpenDeckRenderer {
     pub fn new(instances: Arc<Instances>, telemetry: Arc<Telemetry>) -> Self {
+        Self::drawing_on(Box::new(OpenDeck), instances, telemetry)
+    }
+
+    fn drawing_on(
+        screen: Box<dyn Screen>,
+        instances: Arc<Instances>,
+        telemetry: Arc<Telemetry>,
+    ) -> Self {
         Self {
+            screen,
             instances,
             telemetry,
             // The hub's own starting view; it renders every change from it.
@@ -70,11 +136,11 @@ impl OpenDeckRenderer {
     }
 
     /// The tracked instances that still exist.
-    async fn on_screen(&self) -> Vec<Arc<Instance>> {
+    async fn on_screen(&self) -> Vec<Arc<dyn Tile>> {
         let mut found = Vec::new();
         for instance_id in self.instances.ids() {
             // None: disappeared since the IDs were read.
-            if let Some(instance) = openaction::get_instance(instance_id).await {
+            if let Some(instance) = self.screen.find(instance_id).await {
                 found.push(instance);
             }
         }
@@ -89,8 +155,8 @@ impl Renderer for OpenDeckRenderer {
         *shown = snapshot.clone();
         let telemetry = self.telemetry.latest();
         for instance in self.on_screen().await {
-            if let Err(e) = draw(&instance, snapshot, telemetry.as_deref()).await {
-                log::warn!("render to {} failed: {e}", instance.instance_id);
+            if let Err(e) = draw(&*instance, snapshot, telemetry.as_deref()).await {
+                log::warn!("render to {} failed: {e}", instance.id());
             }
         }
     }
@@ -103,11 +169,11 @@ impl TelemetrySink for OpenDeckRenderer {
         let shown = self.shown.lock().await;
         let update = status_feedback(&shown, self.telemetry.latest().as_deref());
         for instance in self.on_screen().await {
-            if is_key(&instance) {
+            if is_key(&*instance) {
                 continue;
             }
             if let Err(e) = instance.set_feedback(&update).await {
-                log::warn!("status update to {} failed: {e}", instance.instance_id);
+                log::warn!("status update to {} failed: {e}", instance.id());
             }
         }
     }
@@ -140,7 +206,38 @@ impl PowerProfileAction {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    async fn request(&self, instance: &Instance, request: Request) -> OpenActionResult<()> {
+    /// Starts showing `tile`: tracks it, then draws what the hub shows.
+    pub async fn appeared(&self, tile: &dyn Tile) -> OpenActionResult<()> {
+        // Track first: a change from here on is rendered to it as well.
+        self.instances.track(tile.id());
+        let telemetry = self.telemetry.latest();
+        draw(tile, &self.hub.snapshot(), telemetry.as_deref()).await
+    }
+
+    /// Stops showing an instance, forgetting any key-down it had.
+    pub fn disappeared(&self, instance_id: &str) {
+        self.instances.untrack(instance_id);
+        self.key_downs().remove(instance_id);
+    }
+
+    /// Records that a key went down at `at`.
+    pub fn pressed(&self, instance_id: &str, at: Instant) {
+        self.key_downs().insert(instance_id.to_string(), at);
+    }
+
+    /// A key released at `at`: a press cycles to the next profile, a long
+    /// press resets to Balanced. A release without a recorded key-down
+    /// counts as a press.
+    pub async fn released(&self, tile: &dyn Tile, at: Instant) -> OpenActionResult<()> {
+        let held = self
+            .key_downs()
+            .remove(tile.id())
+            .map(|down| at.saturating_duration_since(down));
+        self.request(tile, request_on_release(held)).await
+    }
+
+    /// Asks the hub for `request`; a refused or failed one alerts `tile`.
+    pub async fn request(&self, tile: &dyn Tile, request: Request) -> OpenActionResult<()> {
         if let Err(e) = self.hub.request(request).await {
             // A dimmed dial is refused on every detent; the alert is the
             // feedback, so don't also fill the log with it.
@@ -148,7 +245,7 @@ impl PowerProfileAction {
                 RequestError::NotConnected => log::debug!("{request:?} refused: {e}"),
                 RequestError::Dbus(_) => log::warn!("{request:?} failed: {e}"),
             }
-            return instance.show_alert().await;
+            return tile.show_alert().await;
         }
         Ok(())
     }
@@ -164,10 +261,7 @@ impl Action for PowerProfileAction {
         instance: &Instance,
         _settings: &Self::Settings,
     ) -> OpenActionResult<()> {
-        // Track first: a change from here on is rendered to it as well.
-        self.instances.track(&instance.instance_id);
-        let telemetry = self.telemetry.latest();
-        draw(instance, &self.hub.snapshot(), telemetry.as_deref()).await
+        self.appeared(instance).await
     }
 
     async fn will_disappear(
@@ -175,8 +269,7 @@ impl Action for PowerProfileAction {
         instance: &Instance,
         _settings: &Self::Settings,
     ) -> OpenActionResult<()> {
-        self.instances.untrack(&instance.instance_id);
-        self.key_downs().remove(&instance.instance_id);
+        self.disappeared(&instance.instance_id);
         Ok(())
     }
 
@@ -185,23 +278,16 @@ impl Action for PowerProfileAction {
         instance: &Instance,
         _settings: &Self::Settings,
     ) -> OpenActionResult<()> {
-        self.key_downs()
-            .insert(instance.instance_id.clone(), Instant::now());
+        self.pressed(&instance.instance_id, Instant::now());
         Ok(())
     }
 
-    /// A press cycles to the next profile; a long press resets to Balanced.
-    /// A release without a recorded key-down counts as a press.
     async fn key_up(
         &self,
         instance: &Instance,
         _settings: &Self::Settings,
     ) -> OpenActionResult<()> {
-        let held = self
-            .key_downs()
-            .remove(&instance.instance_id)
-            .map(|at| at.elapsed());
-        self.request(instance, request_on_release(held)).await
+        self.released(instance, Instant::now()).await
     }
 
     async fn dial_rotate(
