@@ -251,10 +251,20 @@ async fn emit_properties_changed(
     changed: HashMap<&str, Variant<'_>>,
     invalidated: &[&str],
 ) {
+    emit_properties_changed_on(state, PROVIDER_NAME, changed, invalidated).await;
+}
+
+/// Emits `PropertiesChanged` from the provider's object for `interface`.
+async fn emit_properties_changed_on(
+    state: &FakeState,
+    interface: &str,
+    changed: HashMap<&str, Variant<'_>>,
+    invalidated: &[&str],
+) {
     let emitter = SignalEmitter::new(state.conn.get().unwrap(), PROVIDER_PATH).unwrap();
     zbus::fdo::Properties::properties_changed(
         &emitter,
-        InterfaceName::try_from(PROVIDER_NAME).unwrap(),
+        InterfaceName::try_from(interface).unwrap(),
         changed,
         Cow::Borrowed(invalidated),
     )
@@ -419,6 +429,29 @@ impl FakeProvider {
             HashMap::from([("ActiveProfile", Variant::from(3u32))]),
         )
         .await;
+    }
+
+    /// Sends two `PropertiesChanged` signals a client must skip: one saying
+    /// `ActiveProfile` is `profile` on some other interface of the same
+    /// object, and one whose body is not a `PropertiesChanged` body at all.
+    pub async fn send_unusable_property_signals(&self, profile: &str) {
+        emit_properties_changed_on(
+            &self.state,
+            "org.example.NotPowerProfiles",
+            HashMap::from([("ActiveProfile", Variant::from(profile))]),
+            &[],
+        )
+        .await;
+        let conn = self.state.conn.get().unwrap();
+        conn.emit_signal(
+            None::<&str>,
+            PROVIDER_PATH,
+            "org.freedesktop.DBus.Properties",
+            "PropertiesChanged",
+            &("not a properties change",),
+        )
+        .await
+        .unwrap();
     }
 
     /// Simulates applications taking or releasing holds (`HoldProfile` /

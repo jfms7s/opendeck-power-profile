@@ -314,6 +314,42 @@ async fn recovers_within_a_retry_interval_when_the_provider_starts_late() {
     );
 }
 
+/// A bus that can't be reached at all (no system bus yet) is retried once
+/// per retry interval - not in a tight loop - and requests are refused.
+#[tokio::test]
+async fn an_unreachable_bus_is_retried_every_retry_interval() {
+    let connects = Arc::new(AtomicUsize::new(0));
+    let connector: Connector = {
+        let connects = connects.clone();
+        Arc::new(move || {
+            connects.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Err(zbus::Error::Address("no bus here".into())) })
+        })
+    };
+    let running = start_hub_with(connector, &["dial"]);
+    // Attempts at 0, RETRY and 2 * RETRY.
+    tokio::time::sleep(RETRY * 5 / 2).await;
+    let attempts = connects.load(Ordering::SeqCst);
+    assert!((2..=4).contains(&attempts), "{attempts} connect attempts");
+    assert!(matches!(
+        running.hub.request(Request::Reset).await,
+        Err(RequestError::NotConnected)
+    ));
+}
+
+/// A `PropertiesChanged` for another interface, or one that can't be
+/// parsed, changes nothing and doesn't end the session: the next real
+/// change is the next thing rendered.
+#[tokio::test]
+async fn unusable_property_signals_are_skipped() {
+    let (_bus, provider, mut running) = connected(Profile::Balanced).await;
+
+    provider.send_unusable_property_signals("performance").await;
+    provider.change_externally("power-saver").await;
+    let (_, next) = running.rendered.next(WITHIN).await;
+    assert_eq!(next.state, known(Profile::PowerSaver));
+}
+
 /// Two detents before the provider confirms the first one must still move
 /// two profiles, not collapse into one.
 #[tokio::test]
