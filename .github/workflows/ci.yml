@@ -18,7 +18,7 @@ jobs:
     permissions:
       contents: read
       packages: read # the report-only eng-metrics-lab job
-    uses: jfms7s/opendeck-plugin-ci/.github/workflows/ci.yml@63750bba562e6e2f817dbe9652ed4272dcfff562 # main after v0.1.1 (release runs CI's checks)
+    uses: jfms7s/opendeck-plugin-ci/.github/workflows/ci.yml@511d6da75d4eda5b8d32dfb84908fb955aee6292 # main after #14 (blocking quality gate)
     with:
       # The jobs the ruleset requires: fails if an input above switches one off (skipped counts as green).
       required-jobs: "test bundle"

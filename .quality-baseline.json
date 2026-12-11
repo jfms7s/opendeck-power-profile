@@ -8,5 +8,7 @@
   "functions_over_threshold": 0,
   "cognitive_threshold": 15,
   "cognitive_over_threshold": 0,
+  "crap_threshold": 30,
+  "crap_over_threshold": 0,
   "coverage_lines_percent": 92.73
 }
