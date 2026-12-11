@@ -124,7 +124,7 @@ impl Telemetry {
 
     /// Records a reading; returns whether it differs from the last one
     /// (whether to redraw).
-    fn record(&self, reading: Option<String>) -> bool {
+    pub fn record(&self, reading: Option<String>) -> bool {
         let mut latest = self.lock();
         let missing = reading.is_none();
         if missing && !latest.missing_logged {

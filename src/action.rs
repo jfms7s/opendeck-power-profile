@@ -311,7 +311,200 @@ impl Action for PowerProfileAction {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use serde_json::json;
+
     use super::*;
+    use crate::decision::{Hold, Profile};
+    use crate::hub::HubConfig;
+    use crate::test_support::{Drawn, FakeScreen, FakeTile, recording_renderer};
+
+    const TEMPERATURE: &str = "42 °C";
+
+    fn telemetry() -> Arc<Telemetry> {
+        let telemetry = Arc::new(Telemetry::default());
+        telemetry.record(Some(TEMPERATURE.to_string()));
+        telemetry
+    }
+
+    fn known(profile: Profile) -> Snapshot {
+        Snapshot {
+            state: ProfileState::Known(profile),
+            conditions: Conditions::default(),
+            available: Available::ALL,
+        }
+    }
+
+    /// A renderer drawing to `tiles`, of which the ones in `tracked` are on
+    /// screen, with the CPU at [`TEMPERATURE`].
+    fn renderer(tiles: &[&Arc<FakeTile>], tracked: &[&str]) -> (OpenDeckRenderer, Arc<Telemetry>) {
+        let instances = Arc::new(Instances::default());
+        for id in tracked {
+            instances.track(id);
+        }
+        let screen = FakeScreen(tiles.iter().map(|tile| Arc::clone(tile)).collect());
+        let telemetry = telemetry();
+        let renderer = OpenDeckRenderer::drawing_on(Box::new(screen), instances, telemetry.clone());
+        (renderer, telemetry)
+    }
+
+    /// The action on a hub that never connects to a provider.
+    fn unconnected_action() -> (PowerProfileAction, ProfileHub, Arc<Instances>) {
+        let instances = Arc::new(Instances::default());
+        let (renderer, _rendered) = recording_renderer(instances.clone());
+        let config = HubConfig {
+            retry_interval: Duration::from_secs(5),
+            pending_ttl: Duration::from_secs(3),
+        };
+        let hub = ProfileHub::new(renderer, Vec::new(), config);
+        let action = PowerProfileAction::new(hub.clone(), instances.clone(), telemetry());
+        (action, hub, instances)
+    }
+
+    #[tokio::test]
+    async fn render_draws_a_keys_glyph_and_name_and_a_dials_strip() {
+        let (key, dial, elsewhere) = (
+            FakeTile::key("key"),
+            FakeTile::dial("dial"),
+            FakeTile::dial("elsewhere"),
+        );
+        // "gone" is tracked but no longer on screen: skipped.
+        let (renderer, _) = renderer(&[&key, &dial, &elsewhere], &["dial", "gone", "key"]);
+        let snapshot = known(Profile::Performance);
+        renderer.render(&snapshot).await;
+        assert_eq!(
+            key.take_drawn(),
+            [
+                Drawn::Image(tile_image_for(&snapshot)),
+                Drawn::Title("Performance".into())
+            ]
+        );
+        let strip = feedback_for(&snapshot, Some(TEMPERATURE));
+        assert_eq!(strip["status"], TEMPERATURE);
+        assert_eq!(dial.take_drawn(), [Drawn::Feedback(strip)]);
+        assert_eq!(elsewhere.take_drawn(), []);
+    }
+
+    #[tokio::test]
+    async fn a_failing_instance_does_not_stop_drawing_the_others() {
+        let (broken_key, broken_dial, dial) =
+            (FakeTile::key("a"), FakeTile::dial("b"), FakeTile::dial("c"));
+        broken_key.break_it();
+        broken_dial.break_it();
+        let (renderer, _) = renderer(&[&broken_key, &broken_dial, &dial], &["a", "b", "c"]);
+        let snapshot = known(Profile::Balanced);
+        renderer.render(&snapshot).await;
+        // The title is not attempted once the image failed.
+        assert_eq!(
+            broken_key.take_drawn(),
+            [Drawn::Image(tile_image_for(&snapshot))]
+        );
+        assert_eq!(broken_dial.take_drawn().len(), 1);
+        assert_eq!(
+            dial.take_drawn(),
+            [Drawn::Feedback(feedback_for(&snapshot, Some(TEMPERATURE)))]
+        );
+
+        renderer.telemetry_changed().await;
+        assert_eq!(broken_dial.take_drawn().len(), 1);
+        assert_eq!(
+            dial.take_drawn(),
+            [Drawn::Feedback(json!({ "status": TEMPERATURE }))]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_new_reading_redraws_only_the_dials_status_line() {
+        let (key, dial) = (FakeTile::key("key"), FakeTile::dial("dial"));
+        let (renderer, telemetry) = renderer(&[&key, &dial], &["dial", "key"]);
+        // Until the hub's first render the provider counts as unavailable,
+        // and a dimmed dial shows no temperature.
+        renderer.telemetry_changed().await;
+        assert_eq!(
+            dial.take_drawn(),
+            [Drawn::Feedback(json!({ "status": "" }))]
+        );
+
+        renderer.render(&known(Profile::Balanced)).await;
+        dial.take_drawn();
+        key.take_drawn();
+        telemetry.record(Some("43 °C".into()));
+        renderer.telemetry_changed().await;
+        assert_eq!(
+            dial.take_drawn(),
+            [Drawn::Feedback(json!({ "status": "43 °C" }))]
+        );
+        assert_eq!(key.take_drawn(), []);
+    }
+
+    #[tokio::test]
+    async fn a_new_reading_never_covers_a_hold_rendered_before_it() {
+        let dial = FakeTile::dial("dial");
+        let (renderer, _) = renderer(&[&dial], &["dial"]);
+        let mut held = known(Profile::Performance);
+        held.conditions.holds = vec![Hold {
+            application_id: "gamemode".into(),
+            profile: "performance".into(),
+            reason: String::new(),
+        }];
+        renderer.render(&held).await;
+        dial.take_drawn();
+        renderer.telemetry_changed().await;
+        assert_eq!(
+            dial.take_drawn(),
+            [Drawn::Feedback(json!({ "status": "Held by gamemode" }))]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_appearing_instance_is_tracked_and_drawn_with_what_the_hub_shows() {
+        let (action, hub, instances) = unconnected_action();
+        let (key, dial) = (FakeTile::key("key"), FakeTile::dial("dial"));
+        action.appeared(&*dial).await.unwrap();
+        action.appeared(&*key).await.unwrap();
+        assert_eq!(instances.ids(), ["dial", "key"]);
+        let shown = hub.snapshot();
+        assert_eq!(shown.state, ProfileState::Unavailable);
+        assert_eq!(
+            dial.take_drawn(),
+            [Drawn::Feedback(feedback_for(&shown, Some(TEMPERATURE)))]
+        );
+        assert_eq!(
+            key.take_drawn(),
+            [
+                Drawn::Image(tile_image_for(&shown)),
+                Drawn::Title("Unavailable".into())
+            ]
+        );
+
+        action.disappeared("dial");
+        assert_eq!(instances.ids(), ["key"]);
+    }
+
+    #[tokio::test]
+    async fn without_a_provider_every_gesture_alerts_the_instance() {
+        let (action, _hub, _instances) = unconnected_action();
+        let (key, dial) = (FakeTile::key("key"), FakeTile::dial("dial"));
+        action.request(&*dial, Request::Step(1)).await.unwrap();
+        action.request(&*dial, Request::Reset).await.unwrap();
+        assert_eq!(dial.take_drawn(), [Drawn::Alert, Drawn::Alert]);
+        let now = Instant::now();
+        action.pressed("key", now);
+        action.released(&*key, now).await.unwrap();
+        // A release without a key-down still counts as a press.
+        action.released(&*key, now).await.unwrap();
+        assert_eq!(key.take_drawn(), [Drawn::Alert, Drawn::Alert]);
+    }
+
+    #[tokio::test]
+    async fn an_alert_that_cannot_be_shown_is_an_error() {
+        let (action, _hub, _instances) = unconnected_action();
+        let dial = FakeTile::dial("dial");
+        dial.break_it();
+        assert!(action.request(&*dial, Request::Step(1)).await.is_err());
+        assert_eq!(dial.take_drawn(), [Drawn::Alert]);
+    }
 
     fn manifest() -> serde_json::Value {
         serde_json::from_str(include_str!("../assets/manifest.json")).unwrap()
