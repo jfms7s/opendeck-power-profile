@@ -1,7 +1,8 @@
 //! Test harness for the D-Bus side: a private `dbus-daemon` per test, a fake
 //! `PowerProfiles` provider served on it, and a renderer that records what
-//! the touch strip would have shown. Nothing here touches the system bus or
-//! the machine's real power profile.
+//! the touch strip would have shown; also fake OpenDeck instances that
+//! record what the action drew on them. Nothing here touches the system bus
+//! or the machine's real power profile.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -23,6 +24,7 @@ use zbus::names::InterfaceName;
 use zbus::object_server::SignalEmitter;
 use zbus::{OwnedVariant, Variant};
 
+use crate::action::{Screen, Tile};
 use crate::decision::{ProfileState, Snapshot};
 use crate::hub::{Connector, Renderer};
 use crate::instances::Instances;
@@ -249,10 +251,20 @@ async fn emit_properties_changed(
     changed: HashMap<&str, Variant<'_>>,
     invalidated: &[&str],
 ) {
+    emit_properties_changed_on(state, PROVIDER_NAME, changed, invalidated).await;
+}
+
+/// Emits `PropertiesChanged` from the provider's object for `interface`.
+async fn emit_properties_changed_on(
+    state: &FakeState,
+    interface: &str,
+    changed: HashMap<&str, Variant<'_>>,
+    invalidated: &[&str],
+) {
     let emitter = SignalEmitter::new(state.conn.get().unwrap(), PROVIDER_PATH).unwrap();
     zbus::fdo::Properties::properties_changed(
         &emitter,
-        InterfaceName::try_from(PROVIDER_NAME).unwrap(),
+        InterfaceName::try_from(interface).unwrap(),
         changed,
         Cow::Borrowed(invalidated),
     )
@@ -417,6 +429,29 @@ impl FakeProvider {
             HashMap::from([("ActiveProfile", Variant::from(3u32))]),
         )
         .await;
+    }
+
+    /// Sends two `PropertiesChanged` signals a client must skip: one saying
+    /// `ActiveProfile` is `profile` on some other interface of the same
+    /// object, and one whose body is not a `PropertiesChanged` body at all.
+    pub async fn send_unusable_property_signals(&self, profile: &str) {
+        emit_properties_changed_on(
+            &self.state,
+            "org.example.NotPowerProfiles",
+            HashMap::from([("ActiveProfile", Variant::from(profile))]),
+            &[],
+        )
+        .await;
+        let conn = self.state.conn.get().unwrap();
+        conn.emit_signal(
+            None::<&str>,
+            PROVIDER_PATH,
+            "org.freedesktop.DBus.Properties",
+            "PropertiesChanged",
+            &("not a properties change",),
+        )
+        .await
+        .unwrap();
     }
 
     /// Simulates applications taking or releasing holds (`HoldProfile` /
@@ -607,6 +642,100 @@ impl Rendered {
         if let Ok(Some(render)) = tokio::time::timeout(period, self.0.recv()).await {
             panic!("expected no render, got {render:?}");
         }
+    }
+}
+
+/// One call the plugin made on a [`FakeTile`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum Drawn {
+    Image(String),
+    Title(String),
+    Feedback(serde_json::Value),
+    Alert,
+}
+
+/// An OpenDeck instance that records every call made on it. A broken one
+/// records the call, then fails it the way a lost OpenDeck connection does.
+pub struct FakeTile {
+    id: String,
+    controller: &'static str,
+    drawn: Mutex<Vec<Drawn>>,
+    broken: AtomicBool,
+}
+
+impl FakeTile {
+    pub fn key(id: &str) -> Arc<Self> {
+        Self::on("Keypad", id)
+    }
+
+    pub fn dial(id: &str) -> Arc<Self> {
+        Self::on("Encoder", id)
+    }
+
+    fn on(controller: &'static str, id: &str) -> Arc<Self> {
+        Arc::new(Self {
+            id: id.to_string(),
+            controller,
+            drawn: Mutex::new(Vec::new()),
+            broken: AtomicBool::new(false),
+        })
+    }
+
+    /// Fails every call from now on.
+    pub fn break_it(&self) {
+        self.broken.store(true, Ordering::SeqCst);
+    }
+
+    /// The calls made so far, oldest first; forgets them.
+    pub fn take_drawn(&self) -> Vec<Drawn> {
+        std::mem::take(&mut *self.drawn.lock().unwrap())
+    }
+
+    fn call(&self, drawn: Drawn) -> openaction::OpenActionResult<()> {
+        self.drawn.lock().unwrap().push(drawn);
+        if self.broken.load(Ordering::SeqCst) {
+            let lost = serde_json::from_str::<serde_json::Value>("").unwrap_err();
+            return Err(lost.into());
+        }
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl Tile for FakeTile {
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    fn controller(&self) -> &str {
+        self.controller
+    }
+
+    async fn set_image(&self, image: String) -> openaction::OpenActionResult<()> {
+        self.call(Drawn::Image(image))
+    }
+
+    async fn set_title(&self, title: &str) -> openaction::OpenActionResult<()> {
+        self.call(Drawn::Title(title.to_string()))
+    }
+
+    async fn set_feedback(&self, feedback: &serde_json::Value) -> openaction::OpenActionResult<()> {
+        self.call(Drawn::Feedback(feedback.clone()))
+    }
+
+    async fn show_alert(&self) -> openaction::OpenActionResult<()> {
+        self.call(Drawn::Alert)
+    }
+}
+
+/// The instances OpenDeck would know about: these tiles, found by ID.
+pub struct FakeScreen(pub Vec<Arc<FakeTile>>);
+
+#[async_trait]
+impl Screen for FakeScreen {
+    async fn find(&self, instance_id: String) -> Option<Arc<dyn Tile>> {
+        let tile = self.0.iter().find(|tile| tile.id == instance_id)?;
+        Some(tile.clone())
     }
 }
 

@@ -5,16 +5,20 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::task::JoinHandle;
 
+use crate::action::PowerProfileAction;
+
 use crate::cooling::{CoolingSync, OpenLinkHub};
-use crate::decision::{Profile, ProfileState, Request};
+use crate::decision::{LONG_PRESS, Profile, ProfileState, Request};
 use crate::hub::{Connector, HubConfig, ProfileHub, ProfileObserver, RequestError};
 use crate::instances::Instances;
+use crate::telemetry::Telemetry;
 use crate::test_support::{
-    FakeOpenLinkHub, FakeProvider, PrivateBus, Rendered, panic_once_renderer, recording_renderer,
+    Drawn, FakeOpenLinkHub, FakeProvider, FakeTile, PrivateBus, Rendered, panic_once_renderer,
+    recording_renderer,
 };
 
 const RETRY: Duration = Duration::from_millis(100);
@@ -310,6 +314,42 @@ async fn recovers_within_a_retry_interval_when_the_provider_starts_late() {
     );
 }
 
+/// A bus that can't be reached at all (no system bus yet) is retried once
+/// per retry interval - not in a tight loop - and requests are refused.
+#[tokio::test]
+async fn an_unreachable_bus_is_retried_every_retry_interval() {
+    let connects = Arc::new(AtomicUsize::new(0));
+    let connector: Connector = {
+        let connects = connects.clone();
+        Arc::new(move || {
+            connects.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Err(zbus::Error::Address("no bus here".into())) })
+        })
+    };
+    let running = start_hub_with(connector, &["dial"]);
+    // Attempts at 0, RETRY and 2 * RETRY.
+    tokio::time::sleep(RETRY * 5 / 2).await;
+    let attempts = connects.load(Ordering::SeqCst);
+    assert!((2..=4).contains(&attempts), "{attempts} connect attempts");
+    assert!(matches!(
+        running.hub.request(Request::Reset).await,
+        Err(RequestError::NotConnected)
+    ));
+}
+
+/// A `PropertiesChanged` for another interface, or one that can't be
+/// parsed, changes nothing and doesn't end the session: the next real
+/// change is the next thing rendered.
+#[tokio::test]
+async fn unusable_property_signals_are_skipped() {
+    let (_bus, provider, mut running) = connected(Profile::Balanced).await;
+
+    provider.send_unusable_property_signals("performance").await;
+    provider.change_externally("power-saver").await;
+    let (_, next) = running.rendered.next(WITHIN).await;
+    assert_eq!(next.state, known(Profile::PowerSaver));
+}
+
 /// Two detents before the provider confirms the first one must still move
 /// two profiles, not collapse into one.
 #[tokio::test]
@@ -503,6 +543,89 @@ async fn pressing_resets_to_balanced() {
         .rendered
         .expect_settled(known(Profile::Balanced), WITHIN)
         .await;
+}
+
+/// The action, on the hub `running` drives, with no temperature reading.
+fn action_on(running: &Running) -> PowerProfileAction {
+    PowerProfileAction::new(
+        running.hub.clone(),
+        running.instances.clone(),
+        Arc::new(Telemetry::default()),
+    )
+}
+
+/// On a key, a press cycles and a long press resets to Balanced; none of
+/// it alerts.
+/// A key named "key" on a hub connected at Balanced, and the moment it goes
+/// down. Holds the bus and the hub so they outlive the test's requests.
+struct KeyOnHub {
+    _bus: PrivateBus,
+    _running: Running,
+    provider: FakeProvider,
+    action: PowerProfileAction,
+    key: Arc<FakeTile>,
+    down: Instant,
+}
+
+async fn key_on_hub() -> KeyOnHub {
+    let (bus, provider, running) = connected(Profile::Balanced).await;
+    let action = action_on(&running);
+    KeyOnHub {
+        _bus: bus,
+        _running: running,
+        provider,
+        action,
+        key: FakeTile::key("key"),
+        down: Instant::now(),
+    }
+}
+
+impl KeyOnHub {
+    /// Releases the key `held` after it went down.
+    async fn release_after(&self, held: Duration) {
+        self.action
+            .released(&*self.key, self.down + held)
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_key_press_cycles_and_a_long_press_resets_to_balanced() {
+    let k = key_on_hub().await;
+
+    k.action.pressed("key", k.down);
+    k.release_after(LONG_PRESS - Duration::from_millis(1)).await;
+    assert_eq!(k.provider.profile(), "performance");
+
+    k.action.pressed("key", k.down);
+    k.release_after(LONG_PRESS).await;
+    assert_eq!(k.provider.profile(), "balanced");
+    assert_eq!(k.key.take_drawn(), []);
+}
+
+/// A key that disappears while held forgets the key-down, so its release
+/// (should one still arrive) counts as a press, however long ago it went down.
+#[tokio::test]
+async fn a_key_that_disappears_while_held_forgets_the_press() {
+    let k = key_on_hub().await;
+
+    k.action.pressed("key", k.down);
+    k.action.disappeared("key");
+    k.release_after(LONG_PRESS).await;
+    assert_eq!(k.provider.profile(), "performance");
+}
+
+#[tokio::test]
+async fn a_rejected_set_alerts_the_instance() {
+    let (_bus, provider, running) = connected(Profile::Balanced).await;
+    let action = action_on(&running);
+    let dial = FakeTile::dial("dial");
+
+    provider.reject_sets();
+    action.request(&*dial, Request::Step(1)).await.unwrap();
+    assert_eq!(dial.take_drawn(), [Drawn::Alert]);
+    assert_eq!(provider.profile(), "balanced");
 }
 
 /// A Set that hangs (the provider stuck in polkit, say) must not hold up

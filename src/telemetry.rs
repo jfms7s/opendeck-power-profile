@@ -124,7 +124,7 @@ impl Telemetry {
 
     /// Records a reading; returns whether it differs from the last one
     /// (whether to redraw).
-    fn record(&self, reading: Option<String>) -> bool {
+    pub fn record(&self, reading: Option<String>) -> bool {
         let mut latest = self.lock();
         let missing = reading.is_none();
         if missing && !latest.missing_logged {
@@ -294,6 +294,22 @@ mod tests {
     }
 
     #[test]
+    fn an_unreadable_label_is_skipped() {
+        let root = hwmon(&[(
+            "hwmon1",
+            &[
+                ("name", "k10temp\n"),
+                ("temp1_input", "47000\n"),
+                ("temp3_input", "52000\n"),
+                ("temp3_label", "Tctl\n"),
+            ],
+        )]);
+        // A label that is a directory can't be read as text.
+        fs::create_dir(root.path().join("hwmon1/temp2_label")).unwrap();
+        assert_eq!(read_cpu_temperature(root.path()).as_deref(), Some("52 °C"));
+    }
+
+    #[test]
     fn millidegrees_round_to_whole_degrees() {
         for (text, shown) in [
             ("42125\n", Some("42 °C")),
@@ -317,6 +333,9 @@ mod tests {
         assert!(telemetry.record(None));
         assert!(!telemetry.record(None));
         assert_eq!(telemetry.latest(), None);
+        // A sensor that comes back is a change too.
+        assert!(telemetry.record(Some("44 °C".into())));
+        assert_eq!(telemetry.latest().as_deref(), Some("44 °C"));
     }
 
     fn counting_read(
