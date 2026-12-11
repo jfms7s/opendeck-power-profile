@@ -556,39 +556,64 @@ fn action_on(running: &Running) -> PowerProfileAction {
 
 /// On a key, a press cycles and a long press resets to Balanced; none of
 /// it alerts.
+/// A key named "key" on a hub connected at Balanced, and the moment it goes
+/// down. Holds the bus and the hub so they outlive the test's requests.
+struct KeyOnHub {
+    _bus: PrivateBus,
+    _running: Running,
+    provider: FakeProvider,
+    action: PowerProfileAction,
+    key: Arc<FakeTile>,
+    down: Instant,
+}
+
+async fn key_on_hub() -> KeyOnHub {
+    let (bus, provider, running) = connected(Profile::Balanced).await;
+    let action = action_on(&running);
+    KeyOnHub {
+        _bus: bus,
+        _running: running,
+        provider,
+        action,
+        key: FakeTile::key("key"),
+        down: Instant::now(),
+    }
+}
+
+impl KeyOnHub {
+    /// Releases the key `held` after it went down.
+    async fn release_after(&self, held: Duration) {
+        self.action
+            .released(&*self.key, self.down + held)
+            .await
+            .unwrap();
+    }
+}
+
 #[tokio::test]
 async fn a_key_press_cycles_and_a_long_press_resets_to_balanced() {
-    let (_bus, provider, running) = connected(Profile::Balanced).await;
-    let action = action_on(&running);
-    let key = FakeTile::key("key");
-    let down = Instant::now();
+    let k = key_on_hub().await;
 
-    action.pressed("key", down);
-    action
-        .released(&*key, down + LONG_PRESS - Duration::from_millis(1))
-        .await
-        .unwrap();
-    assert_eq!(provider.profile(), "performance");
+    k.action.pressed("key", k.down);
+    k.release_after(LONG_PRESS - Duration::from_millis(1)).await;
+    assert_eq!(k.provider.profile(), "performance");
 
-    action.pressed("key", down);
-    action.released(&*key, down + LONG_PRESS).await.unwrap();
-    assert_eq!(provider.profile(), "balanced");
-    assert_eq!(key.take_drawn(), []);
+    k.action.pressed("key", k.down);
+    k.release_after(LONG_PRESS).await;
+    assert_eq!(k.provider.profile(), "balanced");
+    assert_eq!(k.key.take_drawn(), []);
 }
 
 /// A key that disappears while held forgets the key-down, so its release
 /// (should one still arrive) counts as a press, however long ago it went down.
 #[tokio::test]
 async fn a_key_that_disappears_while_held_forgets_the_press() {
-    let (_bus, provider, running) = connected(Profile::Balanced).await;
-    let action = action_on(&running);
-    let key = FakeTile::key("key");
-    let down = Instant::now();
+    let k = key_on_hub().await;
 
-    action.pressed("key", down);
-    action.disappeared("key");
-    action.released(&*key, down + LONG_PRESS).await.unwrap();
-    assert_eq!(provider.profile(), "performance");
+    k.action.pressed("key", k.down);
+    k.action.disappeared("key");
+    k.release_after(LONG_PRESS).await;
+    assert_eq!(k.provider.profile(), "performance");
 }
 
 #[tokio::test]
