@@ -5,16 +5,20 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::task::JoinHandle;
 
+use crate::action::PowerProfileAction;
+
 use crate::cooling::{CoolingSync, OpenLinkHub};
-use crate::decision::{Profile, ProfileState, Request};
+use crate::decision::{LONG_PRESS, Profile, ProfileState, Request};
 use crate::hub::{Connector, HubConfig, ProfileHub, ProfileObserver, RequestError};
 use crate::instances::Instances;
+use crate::telemetry::Telemetry;
 use crate::test_support::{
-    FakeOpenLinkHub, FakeProvider, PrivateBus, Rendered, panic_once_renderer, recording_renderer,
+    Drawn, FakeOpenLinkHub, FakeProvider, FakeTile, PrivateBus, Rendered, panic_once_renderer,
+    recording_renderer,
 };
 
 const RETRY: Duration = Duration::from_millis(100);
@@ -503,6 +507,64 @@ async fn pressing_resets_to_balanced() {
         .rendered
         .expect_settled(known(Profile::Balanced), WITHIN)
         .await;
+}
+
+/// The action, on the hub `running` drives, with no temperature reading.
+fn action_on(running: &Running) -> PowerProfileAction {
+    PowerProfileAction::new(
+        running.hub.clone(),
+        running.instances.clone(),
+        Arc::new(Telemetry::default()),
+    )
+}
+
+/// On a key, a press cycles and a long press resets to Balanced; none of
+/// it alerts.
+#[tokio::test]
+async fn a_key_press_cycles_and_a_long_press_resets_to_balanced() {
+    let (_bus, provider, running) = connected(Profile::Balanced).await;
+    let action = action_on(&running);
+    let key = FakeTile::key("key");
+    let down = Instant::now();
+
+    action.pressed("key", down);
+    action
+        .released(&*key, down + LONG_PRESS - Duration::from_millis(1))
+        .await
+        .unwrap();
+    assert_eq!(provider.profile(), "performance");
+
+    action.pressed("key", down);
+    action.released(&*key, down + LONG_PRESS).await.unwrap();
+    assert_eq!(provider.profile(), "balanced");
+    assert_eq!(key.take_drawn(), []);
+}
+
+/// A key that disappears while held forgets the key-down, so its release
+/// (should one still arrive) counts as a press, however long ago it went down.
+#[tokio::test]
+async fn a_key_that_disappears_while_held_forgets_the_press() {
+    let (_bus, provider, running) = connected(Profile::Balanced).await;
+    let action = action_on(&running);
+    let key = FakeTile::key("key");
+    let down = Instant::now();
+
+    action.pressed("key", down);
+    action.disappeared("key");
+    action.released(&*key, down + LONG_PRESS).await.unwrap();
+    assert_eq!(provider.profile(), "performance");
+}
+
+#[tokio::test]
+async fn a_rejected_set_alerts_the_instance() {
+    let (_bus, provider, running) = connected(Profile::Balanced).await;
+    let action = action_on(&running);
+    let dial = FakeTile::dial("dial");
+
+    provider.reject_sets();
+    action.request(&*dial, Request::Step(1)).await.unwrap();
+    assert_eq!(dial.take_drawn(), [Drawn::Alert]);
+    assert_eq!(provider.profile(), "balanced");
 }
 
 /// A Set that hangs (the provider stuck in polkit, say) must not hold up
