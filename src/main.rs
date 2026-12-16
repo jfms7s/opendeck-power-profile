@@ -86,11 +86,8 @@ async fn main() -> OpenActionResult<()> {
     run(std::env::args().collect()).await
 }
 
-/// The plugin log, as (level, filter) pairs for one logger each: the
-/// plugin's own records (and everything else) at Info, but zbus only at
-/// Warn - its connection handshake logs at Info, and a reconnect attempt
-/// every few seconds while the provider is away would fill the log with it.
-/// zbus warnings still get through (they reach `log` via `tracing`).
+/// The plugin log, as (level, filter) pairs for one logger each: everything
+/// but zbus at Info, zbus at Warn.
 fn log_filters() -> [(log::LevelFilter, simplelog::Config); 2] {
     let everything_but_zbus = simplelog::ConfigBuilder::new()
         .add_filter_ignore_str("zbus")

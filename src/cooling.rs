@@ -3,10 +3,6 @@
 //! matching speed profile. Best effort and never in the dial's way: the hub
 //! only hands the target to a worker task, which talks to OpenLinkHub on
 //! loopback with a short timeout and logs what happened.
-//!
-//! The pure part (`fan_profile_for`, `sync_target`, `channels_to_write`) is
-//! unit-tested; the I/O part is a minimal HTTP/1.0 client, tested against a
-//! local fake server.
 
 use std::sync::Mutex;
 use std::time::Duration;
@@ -149,8 +145,8 @@ impl CoolingError {
     }
 }
 
-/// A minimal OpenLinkHub API client: one HTTP/1.0 request per connection,
-/// so the server ends the body by closing (no chunked decoding needed).
+/// A minimal OpenLinkHub API client: one HTTP/1.0 request per connection
+/// (the body ends when the server closes it; chunked replies are rejected).
 #[derive(Debug, Clone)]
 pub struct OpenLinkHub {
     addr: String,

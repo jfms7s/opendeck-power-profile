@@ -24,7 +24,7 @@ use crate::test_support::{
 const RETRY: Duration = Duration::from_millis(100);
 /// The production value: every test here confirms well within it.
 const PENDING_TTL: Duration = Duration::from_secs(3);
-/// Generous bound for anything event-driven; far below the old 30 s probe.
+/// Generous bound for anything event-driven.
 const WITHIN: Duration = Duration::from_secs(3);
 
 struct Running {
@@ -176,8 +176,7 @@ async fn renders_external_changes() {
 }
 
 /// A provider that dies after connect must be noticed (the owner-loss
-/// path). Before 988121e a 30 s probe read zbus's property cache and never
-/// noticed; the uncached proxy itself is guarded by
+/// path). The uncached proxy is guarded by
 /// `resyncs_on_name_takeover_without_loss`.
 #[tokio::test]
 async fn renders_unavailable_when_the_provider_goes_away() {
@@ -189,7 +188,7 @@ async fn renders_unavailable_when_the_provider_goes_away() {
 
 /// Another process taking the bus name over (without the name ever being
 /// free, and without announcing anything) must be picked up by re-reading
-/// the profile. Guards the uncached proxy (988121e): with zbus's property
+/// the profile. Guards the uncached proxy: with zbus's property
 /// cache the re-read would answer the old provider's value.
 #[tokio::test]
 async fn resyncs_on_name_takeover_without_loss() {
@@ -291,7 +290,7 @@ async fn reconnects_at_once_after_losing_the_provider() {
 }
 
 /// The provider starting after OpenDeck (or coming back after an outage)
-/// must be picked up within one retry interval, not after a 30 s probe: at
+/// must be picked up within one retry interval: at
 /// most one retry sleep plus a connect, so within `RETRY * 2` of it starting.
 /// `RETRY * 10` only stops a hung hub from hanging the test.
 #[tokio::test]
@@ -507,7 +506,7 @@ async fn a_profile_the_provider_does_not_list_is_never_requested() {
 }
 
 /// A `Profiles` list naming none of the three is ignored: all three stay
-/// reachable, as before the plugin read the list.
+/// reachable.
 #[tokio::test]
 async fn a_profiles_list_without_any_known_profile_offers_all_three() {
     let bus = PrivateBus::start();
