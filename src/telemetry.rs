@@ -15,9 +15,7 @@ use crate::instances::Instances;
 /// Where the kernel lists its hardware monitors.
 pub const HWMON_ROOT: &str = "/sys/class/hwmon";
 
-/// How often the temperature is read while an instance is on screen. The
-/// same 5 seconds as the reconnect interval: often enough to follow a load
-/// change, rare enough to cost nothing.
+/// How often the temperature is read while an instance is on screen.
 pub const POLL_INTERVAL: Duration = Duration::from_secs(5);
 
 /// The CPU temperature drivers, each with the labels of the reading that
@@ -110,9 +108,7 @@ pub struct Telemetry(Mutex<Latest>);
 #[derive(Debug, Default)]
 struct Latest {
     reading: Option<String>,
-    /// Whether the last read failed.
     missing: bool,
-    /// Whether a failed read was ever logged at Info.
     missing_logged: bool,
 }
 

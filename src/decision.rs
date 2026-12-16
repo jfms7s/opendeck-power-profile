@@ -1,9 +1,7 @@
 //! Pure profile-stepping logic - no D-Bus, no async, fully unit-testable.
 
 /// The three profiles every `PowerProfiles` D-Bus provider (power-profiles-daemon,
-/// tuned-ppd) exposes, in low-to-high power order. Hardcoded rather than read
-/// from the provider's `Profiles` property, whose order isn't guaranteed to
-/// match power level.
+/// tuned-ppd) exposes, in low-to-high power order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Profile {
     PowerSaver,

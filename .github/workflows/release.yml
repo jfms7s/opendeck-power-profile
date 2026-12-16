@@ -1,5 +1,4 @@
 name: Release
-# Replaces the in-repo release jobs verify, advisories, build, publish.
 on:
   push:
     tags: ["v*"]

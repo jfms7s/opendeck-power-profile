@@ -1,6 +1,5 @@
 name: CI
-# Replaces the in-repo ci.yml jobs and advisories.yml (delete that file: its weekly
-# schedule and the advisory scan live here now). Scheduled runs only run `audit`.
+# Scheduled runs only run `audit`.
 on:
   push:
     branches: [main]
@@ -20,7 +19,7 @@ jobs:
       packages: read # the report-only eng-metrics-lab job
     uses: jfms7s/opendeck-plugin-ci/.github/workflows/ci.yml@511d6da75d4eda5b8d32dfb84908fb955aee6292 # main after #14 (blocking quality gate)
     with:
-      # The jobs the ruleset requires: fails if an input above switches one off (skipped counts as green).
+      # The jobs the ruleset requires: fails if an input below switches one off (skipped counts as green).
       required-jobs: "test bundle"
       apt-packages: "dbus-daemon"
       macos: false
