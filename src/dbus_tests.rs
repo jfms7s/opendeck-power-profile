@@ -290,26 +290,44 @@ async fn reconnects_at_once_after_losing_the_provider() {
 }
 
 /// The provider starting after OpenDeck (or coming back after an outage)
-/// must be picked up within one retry interval: at
-/// most one retry sleep plus a connect, so within `RETRY * 2` of it starting.
-/// `RETRY * 10` only stops a hung hub from hanging the test.
+/// must be picked up by the next attempt: counted in connect attempts, not
+/// time. At most one attempt can already be in flight when the provider is
+/// up (and fail); the one after it must succeed. `WITHIN` only stops a hung
+/// hub from hanging the test.
 #[tokio::test]
 async fn recovers_within_a_retry_interval_when_the_provider_starts_late() {
     let bus = PrivateBus::start();
-    let mut running = start_hub(&bus, &["dial"]);
-    // Mid-way between two attempts, after the first one failed.
-    tokio::time::sleep(RETRY + RETRY / 2).await;
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let (tx, mut seen) = tokio::sync::mpsc::unbounded_channel();
+    let connector: Connector = {
+        let inner = bus.connector();
+        let attempts = attempts.clone();
+        Arc::new(move || {
+            let inner = inner.clone();
+            attempts.fetch_add(1, Ordering::SeqCst);
+            let _ = tx.send(());
+            Box::pin(async move { inner().await })
+        })
+    };
+    let mut running = start_hub_with(connector, &["dial"]);
+    // Two attempts without a provider: the hub retries on its interval.
+    for _ in 0..2 {
+        tokio::time::timeout(WITHIN, seen.recv())
+            .await
+            .expect("hub stopped retrying")
+            .unwrap();
+    }
 
     let _provider = FakeProvider::start(&bus, "balanced").await;
-    let started = tokio::time::Instant::now();
+    let before = attempts.load(Ordering::SeqCst);
     running
         .rendered
-        .expect(known(Profile::Balanced), RETRY * 10)
+        .expect(known(Profile::Balanced), WITHIN)
         .await;
+    let after = attempts.load(Ordering::SeqCst);
     assert!(
-        started.elapsed() <= RETRY * 2,
-        "recovered after {:?}",
-        started.elapsed()
+        after <= before + 1,
+        "{before} attempts when the provider was up, {after} when it showed"
     );
 }
 
