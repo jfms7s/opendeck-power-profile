@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "recorded_at": "2026-12-11T01:22:44Z",
+  "recorded_at": "2026-12-18T16:03:35Z",
   "commit": "d557a4b4e6f9cda5c1d9b75a846ddb61e4026bf6",
   "duplication_percent": 0.14,
   "dead_code_total": 0,
@@ -10,5 +10,5 @@
   "cognitive_over_threshold": 0,
   "crap_threshold": 30,
   "crap_over_threshold": 0,
-  "coverage_lines_percent": 92.73
+  "coverage_lines_percent": 92.03
 }

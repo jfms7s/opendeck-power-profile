@@ -13,7 +13,7 @@ jobs:
       contents: write
       id-token: write
       attestations: write
-    uses: jfms7s/opendeck-plugin-ci/.github/workflows/release.yml@511d6da75d4eda5b8d32dfb84908fb955aee6292 # main after #14 (blocking quality gate)
+    uses: jfms7s/opendeck-plugin-ci/.github/workflows/release.yml@a3c0bbb2f1ad23c6754040fddf74ea708ed23ca6 # main after #15 (Rust 1.100.1)
     with:
       # The same values as ci.yml (scripts/check-drift.sh compares them).
       apt-packages: "dbus-daemon"
