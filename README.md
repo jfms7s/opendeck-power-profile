@@ -1,5 +1,15 @@
 # OpenDeck Power Profile
 
+> [!IMPORTANT]
+> **This plugin has moved into [OpenDeck Utilities](https://github.com/jfms7s/opendeck-utilities).**
+> Utilities [v0.10.0](https://github.com/jfms7s/opendeck-utilities/releases/tag/v0.10.0) and later
+> carry the same dial as their **Power Profile** action. Install Utilities, remove this plugin
+> (`com.jfms7s.powerprofile.sdPlugin` in OpenDeck's plugins folder), restart OpenDeck and place the
+> Utilities action on the dial. This repository gets no further changes or releases; v0.7.2 stays
+> published. Report issues and send changes to opendeck-utilities.
+
+The text below documents the last release, v0.7.2, and is kept for reference only.
+
 An [OpenDeck](https://github.com/nekename/OpenDeck) plugin with one action, **Power
 Profile**, assignable to a Stream Deck dial. It steps through the system's three power
 profiles - **Power Saver**, **Balanced**, **Performance** - and always shows the active
