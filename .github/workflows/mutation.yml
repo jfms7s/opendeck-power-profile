@@ -19,7 +19,7 @@ jobs:
   mutation:
     permissions:
       contents: read
-    uses: jfms7s/opendeck-plugin-ci/.github/workflows/mutation.yml@a3c0bbb2f1ad23c6754040fddf74ea708ed23ca6 # main after #15 (Rust 1.100.1)
+    uses: jfms7s/opendeck-plugin-ci/.github/workflows/mutation.yml@ab63ac54e3e06b51c45b9140b51a780105c7a994 # main after #15 (Rust 1.100.1)
     with:
       # max(0, floor(baseline score) - 5): baseline 89.9 on 2026-12-05 (README "Mutation testing").
       threshold: 84
